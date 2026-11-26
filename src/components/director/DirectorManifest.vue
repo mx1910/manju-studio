@@ -154,7 +154,8 @@ function compile() {
           <code>{{ manifest.hash }}</code>
         </div>
         <DirectorContinuityReview :key="manifest.id" :manifest="manifest" :archived="archived" :busy="busy" />
-        <DirectorImagePlan v-if="manifest.generation?.kind === 'image' && !archived" :key="`image-${manifest.id}`" :manifest="manifest" :busy="busy" />
+        <DirectorImagePlan v-if="manifest.generation?.kind === 'image'" :key="`image-${manifest.id}`"
+          :manifest="manifest" :busy="busy || dirty" :archived="archived" />
       </template>
       <div v-else class="manifest-empty">
         <ClipboardList :size="22" aria-hidden="true" />

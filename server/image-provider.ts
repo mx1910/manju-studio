@@ -1,5 +1,6 @@
 import type { ProjectMedia, ShotImagePlan, ShotManifest } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
+import { localImageProvider } from './local-image-provider.ts'
 
 type Reference = NonNullable<ShotManifest['referenceMedia']>[number]
 type Requirements = Pick<ShotImagePlan, 'aspect' | 'seed'> & { references: readonly Reference[] }
@@ -36,7 +37,7 @@ export interface ImageProvider {
 }
 
 // Register chosen adapters here after their credentials and model configuration are available.
-const imageProviders: readonly ImageProvider[] = []
+const imageProviders: readonly ImageProvider[] = [localImageProvider]
 
 export function imageModelOptions(input: Requirements, providers: readonly ImageProvider[] = imageProviders): ShotImagePlan['models'] {
   const totalBytes = input.references.reduce((sum, reference) => sum + reference.size, 0)

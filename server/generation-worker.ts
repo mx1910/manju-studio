@@ -14,12 +14,15 @@ interface JobLease extends JobKey {
   leaseToken: string
 }
 
-interface ClaimedJob extends JobLease {
+export interface ClaimedJob extends JobLease {
   episodeId: string
   shotId: string
   manifestId: string
   kind: 'image' | 'video'
+  externalTaskId: string | null
 }
+
+type ResultWriter = (client: PoolClient) => Promise<void>
 
 interface JobOutcome {
   state: 'succeeded' | 'failed'
@@ -52,15 +55,20 @@ async function lockJob(client: PoolClient, { projectId, jobId }: JobKey): Promis
   return job
 }
 
-export async function claimGenerationJob(leaseMs = 30_000): Promise<ClaimedJob | null> {
+async function claimJob(leaseMs: number, localImage?: { providerId: string; modelId: string }): Promise<ClaimedJob | null> {
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new HttpError(400, '生成任务租约时长无效。')
   return transaction(async (client) => {
     const { rows: [job] } = await client.query<ClaimedJob>(`
       WITH next_job AS (
-        SELECT project_id, id FROM manju_domain.generation_jobs
-        WHERE state = 'queued'
-        ORDER BY created_at, project_id, id
-        LIMIT 1 FOR UPDATE SKIP LOCKED
+        SELECT job.project_id, job.id FROM manju_domain.generation_jobs job
+        WHERE (job.state = 'queued' OR ($3::text IS NOT NULL AND job.state = 'running' AND job.lease_expires_at <= clock_timestamp()))
+          AND ($3::text IS NULL OR (job.kind = 'image' AND EXISTS (
+            SELECT 1 FROM manju_domain.image_job_approvals approval
+            WHERE approval.project_id = job.project_id AND approval.job_id = job.id
+              AND approval.provider_id = $3 AND approval.model_id = $4
+          )))
+        ORDER BY job.created_at, job.project_id, job.id
+        LIMIT 1 FOR UPDATE OF job SKIP LOCKED
       )
       UPDATE manju_domain.generation_jobs AS job
       SET state = 'running', lease_token = $1,
@@ -68,10 +76,19 @@ export async function claimGenerationJob(leaseMs = 30_000): Promise<ClaimedJob |
       FROM next_job
       WHERE job.project_id = next_job.project_id AND job.id = next_job.id
       RETURNING job.project_id AS "projectId", job.id AS "jobId", job.lease_token AS "leaseToken",
-                job.episode_id AS "episodeId", job.shot_id AS "shotId", job.manifest_id AS "manifestId", job.kind`,
-    [randomUUID(), leaseMs])
+                job.episode_id AS "episodeId", job.shot_id AS "shotId", job.manifest_id AS "manifestId", job.kind,
+                job.external_task_id AS "externalTaskId"`,
+    [randomUUID(), leaseMs, localImage?.providerId ?? null, localImage?.modelId ?? null])
     return job ?? null
   })
+}
+
+export function claimGenerationJob(leaseMs = 30_000): Promise<ClaimedJob | null> {
+  return claimJob(leaseMs)
+}
+
+export function claimLocalImageJob(providerId: string, modelId: string, leaseMs = 30_000): Promise<ClaimedJob | null> {
+  return claimJob(leaseMs, { providerId, modelId })
 }
 
 export async function recordGenerationSubmission(lease: JobLease, externalTaskId: string): Promise<void> {
@@ -93,7 +110,7 @@ export async function recordGenerationSubmission(lease: JobLease, externalTaskId
   })
 }
 
-async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | null) {
+async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | null, writeResult?: ResultWriter) {
   checkJobKey(key)
   if ((outcome.state !== 'succeeded' && outcome.state !== 'failed')
     || !Number.isSafeInteger(outcome.actualUnits) || outcome.actualUnits < 0) {
@@ -101,6 +118,10 @@ async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | 
   }
 
   await transaction(async (client) => {
+    if (writeResult) {
+      const project = await client.query('SELECT 1 FROM public.projects WHERE id = $1 FOR UPDATE', [key.projectId])
+      if (!project.rowCount) throw new HttpError(404, '找不到这个项目。')
+    }
     const job = await lockJob(client, key)
     const expectedState = leaseToken === null ? 'uncertain' : 'running'
     if (job.state !== expectedState) throw new HttpError(409, '生成任务不在可结算状态。')
@@ -113,6 +134,7 @@ async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | 
         AND ($6::uuid IS NULL OR (lease_token = $6 AND lease_expires_at > clock_timestamp()))`,
     [key.projectId, key.jobId, outcome.state, outcome.actualUnits, expectedState, leaseToken])
     if (!updated.rowCount) throw new HttpError(409, '生成任务租约已失效。')
+    if (writeResult) await writeResult(client)
 
     await client.query(`
       INSERT INTO manju_domain.generation_settlements (project_id, job_id, outcome, actual_units, reserved_units)
@@ -132,9 +154,10 @@ async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | 
 }
 
 // Terminal jobs cannot be settled again, even with an identical outcome.
-export async function finishGenerationJob(lease: JobLease, outcome: JobOutcome): Promise<void> {
+export async function finishGenerationJob(lease: JobLease, outcome: JobOutcome, writeResult?: ResultWriter): Promise<void> {
   checkLeaseToken(lease.leaseToken)
-  await settleJob(lease, outcome, lease.leaseToken)
+  if (writeResult && outcome.state !== 'succeeded') throw new HttpError(400, '只有成功任务可以保存产出。')
+  await settleJob(lease, outcome, lease.leaseToken, writeResult)
 }
 
 export async function recoverExpiredGenerationJobs(): Promise<number> {

@@ -4,6 +4,7 @@ import type { ProjectMedia } from '../shared/domain.ts'
 import { pool } from './db.ts'
 import { HttpError } from './http.ts'
 import { mediaStorage, storageStatus } from './media-storage.ts'
+import { recordImageMetadata } from './model/image-metadata.ts'
 
 export const MAX_MEDIA_SIZE = 5 * 1024 * 1024
 export const MAX_ASSET_REFERENCES = 12
@@ -42,11 +43,7 @@ export function prepareImage(filename: string, content: unknown): SavedImage {
   }
 }
 
-export async function saveImage(client: PoolClient, projectId: string, images: ProjectMedia[], image: SavedImage) {
-  const totalSize = images.reduce((total, item) => total + item.size, image.metadata.size)
-  if (images.length >= MAX_PROJECT_MEDIA || totalSize > MAX_PROJECT_MEDIA_SIZE) {
-    throw new HttpError(409, `此项目已达到参考图片上限（${MAX_PROJECT_MEDIA} 张或 100 MiB）。`)
-  }
+async function storeImageBytes(client: PoolClient, projectId: string, image: SavedImage) {
   await client.query(
     'INSERT INTO project_media (project_id, id, mime, content) VALUES ($1, $2, $3, $4)',
     [projectId, image.metadata.id, image.metadata.mime, image.content],
@@ -59,7 +56,21 @@ export async function saveImage(client: PoolClient, projectId: string, images: P
       [projectId, id, mediaStorage.targetId, `projects/${projectId.toLowerCase()}/references/${id}`],
     )
   }
+}
+
+export async function saveImage(client: PoolClient, projectId: string, images: ProjectMedia[], image: SavedImage) {
+  const totalSize = images.reduce((total, item) => total + item.size, image.metadata.size)
+  if (images.length >= MAX_PROJECT_MEDIA || totalSize > MAX_PROJECT_MEDIA_SIZE) {
+    throw new HttpError(409, `此项目已达到参考图片上限（${MAX_PROJECT_MEDIA} 张或 100 MiB）。`)
+  }
+  await storeImageBytes(client, projectId, image)
   images.push(image.metadata)
+}
+
+// The caller holds the project row lock and writes the candidate in this transaction.
+export async function saveGeneratedImage(client: PoolClient, projectId: string, image: SavedImage): Promise<void> {
+  await storeImageBytes(client, projectId, image)
+  await recordImageMetadata(client, projectId, image.metadata)
 }
 
 export async function enqueueExistingImages() {

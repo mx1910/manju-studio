@@ -20,6 +20,11 @@ const submissionSchema = z.object({
   kind: z.enum(['image', 'video']),
   reservedUnits: z.number().int().min(0).max(maxGenerationUnits),
 })
+const listQuery = z.strictObject({
+  shotId: uuid.optional(),
+  manifestId: uuid.optional(),
+  kind: z.enum(['image', 'video']).optional(),
+})
 
 type Submission = z.input<typeof submissionSchema>
 type ImageApproval = {
@@ -40,9 +45,22 @@ type JobRow = {
   reserved_units: number
   actual_units: number | null
   created_at: Date
+  image_result?: GenerationJob['imageResult'] | null
 }
 
 const jobColumns = 'id, project_id, episode_id, shot_id, manifest_id, requested_by, kind, state, reserved_units, actual_units, created_at'
+const jobWithResult = `
+  job.*, (
+    SELECT jsonb_build_object('mediaId', candidate.media_id)
+      || CASE WHEN approval.provider_id = 'local' THEN '{"localPlaceholder": true}'::jsonb ELSE '{}'::jsonb END
+    FROM manju_domain.shot_candidates candidate
+    LEFT JOIN manju_domain.image_job_approvals approval
+      ON (approval.project_id, approval.job_id) = (candidate.project_id, candidate.job_id)
+    WHERE (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.job_id)
+          = (job.project_id, job.episode_id, job.shot_id, job.id)
+      AND candidate.kind = 'image'
+    ORDER BY candidate.id LIMIT 1
+  ) AS image_result`
 
 function view(row: JobRow): GenerationJob {
   return {
@@ -56,6 +74,7 @@ function view(row: JobRow): GenerationJob {
     reservedUnits: row.reserved_units,
     actualUnits: row.actual_units,
     createdAt: row.created_at.toISOString(),
+    ...(row.image_result ? { imageResult: row.image_result } : {}),
   }
 }
 
@@ -74,7 +93,7 @@ async function enqueueGenerationJob(submission: Submission, approval?: ImageAppr
     await client.query('SELECT 1 FROM manju_domain.generation_budgets WHERE account_id = $1 FOR UPDATE', [input.userId])
 
     const { rows: [existing] } = await client.query<JobRow>(
-      `SELECT ${jobColumns} FROM manju_domain.generation_jobs WHERE project_id = $1 AND idempotency_key = $2`,
+      `SELECT ${jobWithResult} FROM manju_domain.generation_jobs job WHERE job.project_id = $1 AND job.idempotency_key = $2`,
       [input.projectId, input.idempotencyKey],
     )
     if (existing) {
@@ -157,11 +176,15 @@ generationJobsRouter.get('/', async (req, res) => {
   const { id: userId } = res.locals.user as User
   const projectId = uuid.safeParse((req.params as { id?: string }).id)
   if (!projectId.success) throw new HttpError(404, '找不到这个项目。')
+  const filters = listQuery.parse(req.query)
   const jobs = await transaction(async (client) => {
     await requireOwner(client, projectId.data, userId)
     const { rows } = await client.query<JobRow>(
-      `SELECT ${jobColumns} FROM manju_domain.generation_jobs WHERE project_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100`,
-      [projectId.data],
+      `SELECT ${jobWithResult} FROM manju_domain.generation_jobs job
+       WHERE job.project_id = $1 AND ($2::uuid IS NULL OR job.shot_id = $2)
+         AND ($3::uuid IS NULL OR job.manifest_id = $3) AND ($4::text IS NULL OR job.kind = $4)
+       ORDER BY job.created_at DESC, job.id DESC LIMIT 100`,
+      [projectId.data, filters.shotId ?? null, filters.manifestId ?? null, filters.kind ?? null],
     )
     return rows.map(view)
   })
@@ -175,7 +198,7 @@ generationJobsRouter.get('/:jobId', async (req, res) => {
   const job = await transaction(async (client) => {
     await requireOwner(client, ids.data.id, userId)
     const { rows: [record] } = await client.query<JobRow>(
-      `SELECT ${jobColumns} FROM manju_domain.generation_jobs WHERE project_id = $1 AND id = $2`,
+      `SELECT ${jobWithResult} FROM manju_domain.generation_jobs job WHERE job.project_id = $1 AND job.id = $2`,
       [ids.data.id, ids.data.jobId],
     )
     if (!record) throw new HttpError(404, '找不到这个任务。')

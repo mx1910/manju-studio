@@ -221,6 +221,28 @@ try {
   await json(confirmationPath, 400, owner, { ...confirmation, expectedUnits: -1 })
   assert.deepEqual(await json(path + '/generation/jobs', 200, owner), jobsBefore)
 
+  const localModel = models.find(model => model.providerId === 'local' && model.modelId === 'placeholder')
+  assert.equal(localModel?.estimatedUnits, 0)
+  const localConfirmation = { ...confirmation, providerId: localModel.providerId, modelId: localModel.modelId, requestId: randomUUID() }
+  const submitted = await json(confirmationPath, 200, owner, localConfirmation)
+  const jobPath = path + '/generation/jobs/' + submitted.id
+  const deadline = Date.now() + 15_000
+  let generated = submitted
+  while (['queued', 'running'].includes(generated.state) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    generated = await json(jobPath, 200, owner)
+  }
+  assert.equal(generated.state, 'succeeded')
+  assert.equal(generated.actualUnits, 0)
+  assert.equal(generated.imageResult?.localPlaceholder, true)
+  const outputPath = path + '/media/' + generated.imageResult.mediaId
+  const output = await request(outputPath, owner)
+  assert.equal(output.status, 200)
+  assert.match(output.headers.get('Content-Type'), /^image\/png\b/u)
+  assert.equal((await request(outputPath, outsider)).status, 404)
+  assert.deepEqual(await json(confirmationPath, 200, owner, localConfirmation), generated)
+  assert.deepEqual((await json(path, 200, owner)).media, firstProject.media)
+
   await confirm({ position: 'right', detail: '转到车厢侧' })
   const secondProject = await compile()
   assert.equal(secondProject.manifests.length, 2)

@@ -197,6 +197,7 @@ export interface GenerationJob {
   reservedUnits: number
   actualUnits: number | null
   createdAt: string
+  imageResult?: { mediaId: string; localPlaceholder?: true }
 }
 
 export interface ShotImagePlan {

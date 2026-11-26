@@ -198,10 +198,14 @@ export async function readProjectState(client: PoolClient, projectId: string): P
   `, [projectId, origin?.approved_script_id ?? null])
 
   const { rows: mediaRows } = await client.query<MediaRow>(`
-    SELECT id, filename, mime_type, size_bytes, created_at
-    FROM manju_domain.media_files
-    WHERE project_id = $1 AND kind = 'image' AND mime_type IN ('image/png', 'image/jpeg', 'image/webp')
-    ORDER BY ordinal, id`, params)
+    SELECT media.id, media.filename, media.mime_type, media.size_bytes, media.created_at
+    FROM manju_domain.media_files media
+    WHERE media.project_id = $1 AND media.kind = 'image' AND media.mime_type IN ('image/png', 'image/jpeg', 'image/webp')
+      AND NOT EXISTS (
+        SELECT 1 FROM manju_domain.shot_candidates candidate
+        WHERE candidate.project_id = media.project_id AND candidate.media_id = media.id
+      )
+    ORDER BY media.ordinal, media.id`, params)
 
   const { rows: shotRows } = await client.query<ShotRow>(`
     SELECT s.id, s.origin, s.archived_at, latest.script_version_id, latest.scene_id, latest.source_start, latest.source_end, latest.title, latest.description,

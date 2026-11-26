@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import type { Asset, Shot, ShotManifest } from '../../shared/domain.ts'
 import { recordProjectEvent } from '../audit.ts'
+import { recordImageMetadata } from './image-metadata.ts'
 import type { ProjectState } from './read-project.ts'
 
 async function writeScripts(
@@ -73,17 +74,7 @@ async function writeMedia(client: PoolClient, projectId: string, previous: Proje
   const storedMediaIds = new Set(legacy ? [] : previous.media.map((item) => item.id))
   for (const item of next.media) {
     if (storedMediaIds.has(item.id)) continue
-    const objectKey = `public.project_media/${projectId}/${item.id}`
-    const result = await client.query(
-      `INSERT INTO manju_domain.media_files
-       (project_id, id, kind, object_key, filename, mime_type, size_bytes, sha256, created_at, ordinal)
-       SELECT project_id, id, 'image', $3, $4, mime, octet_length(content), encode(sha256(content), 'hex'), $5,
-              (SELECT COALESCE(max(ordinal), 0) + 1 FROM manju_domain.media_files WHERE project_id = $1)
-       FROM public.project_media
-       WHERE project_id = $1 AND id = $2 AND mime = $6 AND octet_length(content) = $7`,
-      [projectId, item.id, objectKey, item.filename, item.createdAt, item.mime, item.size],
-    )
-    if (result.rowCount !== 1) throw new Error('Project media bytes do not match the registered reference')
+    await recordImageMetadata(client, projectId, item)
   }
 }
 
