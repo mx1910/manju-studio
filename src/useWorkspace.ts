@@ -1,0 +1,128 @@
+import { shallowRef } from 'vue'
+import { ApiError, api, json } from './api'
+import type { Project, ProjectSummary, User } from '../shared/domain'
+import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
+
+export type StudioPage = 'home' | 'script' | 'assets' | 'director'
+export type TextProvider = 'deepseek' | 'local-template'
+export type Credentials = { email: string; password: string; displayName?: string }
+export type ProjectExample = 'script' | 'idea'
+
+export function useWorkspace() {
+  const user = shallowRef<User | null>(null)
+  const projects = shallowRef<ProjectSummary[]>([])
+  const project = shallowRef<Project | null>(null)
+  const page = shallowRef<StudioPage>('home')
+  const textProvider = shallowRef<TextProvider>('local-template')
+  const loading = shallowRef(true)
+  const busy = shallowRef(false)
+  const error = shallowRef('')
+  const notice = shallowRef('')
+
+  function reset() {
+    user.value = null
+    projects.value = []
+    project.value = null
+    page.value = 'home'
+    textProvider.value = 'local-template'
+  }
+
+  async function run(action: () => Promise<void>, signIn = false) {
+    if (busy.value) return
+    error.value = ''
+    notice.value = ''
+    busy.value = true
+    try {
+      await action()
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401 && !signIn) reset()
+      error.value = cause instanceof ApiError ? cause.message : '连接工作台失败，请重试。'
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function loadProjects() {
+    const [list, config] = await Promise.all([
+      api<ProjectSummary[]>('/projects'),
+      api<{ textProvider: TextProvider }>('/config'),
+    ])
+    projects.value = list
+    textProvider.value = config.textProvider
+  }
+
+  async function init() {
+    loading.value = true
+    await run(async () => {
+      const session = await api<{ user: User | null }>('/auth/session')
+      user.value = session.user
+      if (session.user) await loadProjects()
+    })
+    loading.value = false
+  }
+
+  const authenticate = (mode: 'login' | 'register', credentials: Credentials) => run(async () => {
+    const session = await api<{ user: User }>(`/auth/${mode}`, json('POST', credentials))
+    user.value = session.user
+    await loadProjects()
+  }, true)
+
+  const signOut = () => run(async () => {
+    await api('/auth/logout', json('POST', {}))
+    reset()
+  })
+
+  function remember(updated: Project) {
+    project.value = updated
+    const { id, title, revision, createdAt, updatedAt } = updated
+    const summary = { id, title, revision, createdAt, updatedAt }
+    projects.value = [summary, ...projects.value.filter((item) => item.id !== id)]
+  }
+
+  const openProject = (id: string, destination: StudioPage = 'script') => run(async () => {
+    project.value = await api<Project>(`/projects/${id}`)
+    page.value = destination
+  })
+
+  const createProject = (title: string, sample?: ProjectExample) => run(async () => {
+    const created = await api<Project>('/projects', json('POST', { title }))
+    remember(created)
+    page.value = 'script'
+    if (sample) {
+      const input = sample === 'script'
+        ? { mode: 'import', text: threeShotScript }
+        : { mode: 'idea', text: threeShotIdea, localOnly: true }
+      remember(await api<Project>(`/projects/${created.id}/script`, json('POST', input)))
+      notice.value = sample === 'script' ? '已导入三场范例剧本。' : '已用本地模板生成三场范例草稿。'
+    }
+  })
+
+  const mutate = (
+    path: string,
+    options: RequestInit,
+    message?: string,
+    { refreshOnFailure = false }: { refreshOnFailure?: boolean } = {},
+  ) => run(async () => {
+    if (!project.value) return
+    const projectPath = `/projects/${project.value.id}`
+    try {
+      remember(await api<Project>(`${projectPath}${path}`, options))
+      if (message) notice.value = message
+    } catch (cause) {
+      if (refreshOnFailure && !(cause instanceof ApiError && cause.status === 401)) {
+        // A failed workflow can still have saved its original input and completed steps.
+        const refreshed = await api<Project>(projectPath).catch(() => null)
+        if (refreshed) remember(refreshed)
+      }
+      throw cause
+    }
+  })
+
+  function navigate(destination: StudioPage) {
+    page.value = destination
+    error.value = ''
+    notice.value = ''
+  }
+
+  return { user, projects, project, page, textProvider, busy, loading, error, notice, init, authenticate, signOut, openProject, createProject, mutate, navigate }
+}

@@ -1,0 +1,130 @@
+import { readFile } from 'node:fs/promises'
+import pg from 'pg'
+import type { PoolClient } from 'pg'
+import { migrateProjectStates } from './model/project-store.ts'
+import { readServerSecret } from './secrets.ts'
+
+const connectionString = readServerSecret('MANJU_DATABASE_URL')
+if (!connectionString) throw new Error('缺少 PostgreSQL 连接配置。Windows 可使用 scripts/start-local.ps1 启动。')
+const databaseUrl = URL.parse(connectionString)
+if (!databaseUrl || !['postgresql:', 'postgres:'].includes(databaseUrl.protocol)) {
+  throw new Error('PostgreSQL 连接配置必须是有效的 PostgreSQL URI。')
+}
+
+export const pool = new pg.Pool({ connectionString, connectionTimeoutMillis: 5000 })
+pool.on('error', () => console.error('PostgreSQL 连接中断。'))
+
+export async function transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const result = await run(client)
+    await client.query('COMMIT')
+    return result
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+async function applyMigration(client: PoolClient, name: string, run: () => Promise<void>) {
+  const migrated = await client.query('SELECT 1 FROM public.schema_migrations WHERE name = $1', [name])
+  if (migrated.rowCount) return
+  await run()
+  await client.query('INSERT INTO public.schema_migrations (name) VALUES ($1)', [name])
+}
+
+export async function migrate() {
+  const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8')
+  await transaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(1646028713)')
+    await client.query('SET LOCAL search_path = public, pg_catalog')
+    await client.query(schema)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public.schema_migrations (
+        name text PRIMARY KEY,
+        applied_at timestamptz NOT NULL DEFAULT now()
+      )
+    `)
+    await applyMigration(client, '002-project-domain', async () => {
+      const domain = await readFile(new URL('./model/domain.sql', import.meta.url), 'utf8')
+      await client.query(domain)
+      await client.query('SET LOCAL search_path = public, pg_catalog')
+      await migrateProjectStates(client)
+    })
+    await applyMigration(client, '004-generation-runtime', async () => {
+      const runtime = await readFile(new URL('./model/generation-runtime.sql', import.meta.url), 'utf8')
+      await client.query(runtime)
+    })
+    await applyMigration(client, '007-security-audit', async () => {
+      const audit = await readFile(new URL('./model/security-audit.sql', import.meta.url), 'utf8')
+      await client.query(audit)
+    })
+    await applyMigration(client, '008-script-original-files', async () => {
+      const originals = await readFile(new URL('./model/script-originals.sql', import.meta.url), 'utf8')
+      await client.query(originals)
+    })
+    await applyMigration(client, '009-script-analysis', async () => {
+      const analysis = await readFile(new URL('./model/script-analysis.sql', import.meta.url), 'utf8')
+      await client.query(analysis)
+    })
+    await applyMigration(client, '010-script-idea', async () => {
+      const idea = await readFile(new URL('./model/script-idea.sql', import.meta.url), 'utf8')
+      await client.query(idea)
+    })
+    await applyMigration(client, '011-script-outline', async () => {
+      const outline = await readFile(new URL('./model/script-outline.sql', import.meta.url), 'utf8')
+      await client.query(outline)
+    })
+    await applyMigration(client, '012-script-suggestions', async () => {
+      const suggestions = await readFile(new URL('./model/script-suggestions.sql', import.meta.url), 'utf8')
+      await client.query(suggestions)
+    })
+    await applyMigration(client, '013-shot-source-ranges', async () => {
+      const shots = await readFile(new URL('./model/shot-source-ranges.sql', import.meta.url), 'utf8')
+      await client.query(shots)
+    })
+    await applyMigration(client, '014-asset-studio-characters-locations', async () => {
+      const assets = await readFile(new URL('./model/asset-studio-characters-locations.sql', import.meta.url), 'utf8')
+      await client.query(assets)
+    })
+    await applyMigration(client, '015-asset-studio-supporting-profiles', async () => {
+      const profiles = await readFile(new URL('./model/asset-studio-supporting-profiles.sql', import.meta.url), 'utf8')
+      await client.query(profiles)
+    })
+    await applyMigration(client, '016-asset-version-locks', async () => {
+      const locks = await readFile(new URL('./model/asset-version-locks.sql', import.meta.url), 'utf8')
+      await client.query(locks)
+    })
+    await applyMigration(client, '017-asset-archival', async () => {
+      const archive = await readFile(new URL('./model/asset-archival.sql', import.meta.url), 'utf8')
+      await client.query(archive)
+    })
+    await applyMigration(client, '018-shot-management', async () => {
+      const shots = await readFile(new URL('./model/shot-management.sql', import.meta.url), 'utf8')
+      await client.query(shots)
+    })
+    await applyMigration(client, '019-project-styles-and-binding-policy', async () => {
+      const styles = await readFile(new URL('./model/project-styles-and-binding-policy.sql', import.meta.url), 'utf8')
+      await client.query(styles)
+    })
+    await applyMigration(client, '020-shot-spatial-constraints', async () => {
+      const spatial = await readFile(new URL('./model/shot-spatial-constraints.sql', import.meta.url), 'utf8')
+      await client.query(spatial)
+    })
+    await applyMigration(client, '021-story-world', async () => {
+      const world = await readFile(new URL('./model/story-world.sql', import.meta.url), 'utf8')
+      await client.query(world)
+    })
+    await applyMigration(client, '022-director-canvases', async () => {
+      const canvases = await readFile(new URL('./model/director-canvases.sql', import.meta.url), 'utf8')
+      await client.query(canvases)
+    })
+    await applyMigration(client, '023-shot-continuity-review', async () => {
+      const review = await readFile(new URL('./model/shot-continuity-review.sql', import.meta.url), 'utf8')
+      await client.query(review)
+    })
+  })
+}

@@ -1,0 +1,297 @@
+export type ScriptMode = 'import' | 'outline' | 'idea'
+export type ScriptKind = 'parsed' | 'template' | 'generated' | 'edited'
+export type AssetType = 'character' | 'look' | 'location' | 'prop' | 'style'
+
+export interface User {
+  id: string
+  email: string
+  displayName: string
+}
+
+export interface ProjectSummary {
+  id: string
+  title: string
+  revision: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SourceScript {
+  id: string
+  mode: ScriptMode
+  text: string
+  filename?: string
+  file?: { id: string; size: number; sha256: string }
+  createdAt: string
+}
+
+export interface ScriptSegment {
+  kind: 'action' | 'dialogue' | 'narration'
+  start: number
+  end: number
+  text: string
+  speaker?: string
+}
+
+export interface ScriptScene {
+  id: string
+  title: string
+  location: string
+  text: string
+  characters: string[]
+  start: number
+  end: number
+  segments?: ScriptSegment[]
+}
+
+export interface ScriptSuggestion {
+  id: string
+  type: 'action' | 'dialogue' | 'format'
+  start: number
+  end: number
+  excerpt: string
+  replacement: string
+  reason: string
+  impact: string
+  status: 'pending' | 'accepted' | 'rejected'
+  draftVersionId?: string
+}
+
+export interface ScriptVersion {
+  id: string
+  sourceId: string
+  baseVersionId?: string
+  kind: ScriptKind
+  text: string
+  scenes: ScriptScene[]
+  suggestions?: ScriptSuggestion[]
+  createdAt: string
+}
+
+export const assetReferenceViewKinds = ['front', 'side', 'three-quarter', 'back', 'overview', 'detail', 'other'] as const
+
+export interface AssetReferenceView {
+  mediaId: string
+  view: typeof assetReferenceViewKinds[number]
+}
+
+export type AssetProfile =
+  | { type: 'character'; appearance: string; physique: string; identifyingFeatures: string; referenceViews: AssetReferenceView[] }
+  | { type: 'location'; layout: string; fixedObjects: string; lighting: string; referenceViews: AssetReferenceView[] }
+  | { type: 'look'; clothing: string; makeup: string; hair: string; accessories: string; equipment: string; referenceViews: AssetReferenceView[] }
+  | { type: 'prop'; shape: string; scale: string; state: string; holderCharacterId?: string; referenceViews: AssetReferenceView[] }
+  | { type: 'style'; palette: string; linework: string; lighting: string; realism: string; conventions: string; referenceViews: AssetReferenceView[] }
+
+export interface AssetRequirement {
+  type: 'character' | 'location'
+  name: string
+  sceneIds: string[]
+  existingAssetId?: string
+}
+
+export interface AssetVersion {
+  id: string
+  description: string
+  createdAt: string
+  approvedAt?: string
+  approved?: true
+  mediaIds?: string[]
+  profile?: AssetProfile
+}
+
+export interface ProjectMedia {
+  id: string
+  filename: string
+  mime: 'image/png' | 'image/jpeg' | 'image/webp'
+  size: number
+  createdAt: string
+}
+
+export interface Asset {
+  id: string
+  type: AssetType
+  name: string
+  archivedAt?: string
+  characterId?: string
+  versions: AssetVersion[]
+  approvedVersionId: string | null
+}
+
+export interface AssetVersionReference {
+  assetId: string
+  versionId: string
+}
+
+export type ShotLocalChange = 'locked' | 'allowed'
+
+export type ShotBindingConstraints =
+  | {
+      kind: 'character'
+      position?: 'left' | 'center' | 'right'
+      depth?: 'foreground' | 'midground' | 'background'
+      facing?: 'camera' | 'left' | 'right' | 'away'
+      size?: 'small' | 'medium' | 'large'
+      action?: string
+    }
+  | {
+      kind: 'prop'
+      holderCharacterId?: string
+      position?: 'left' | 'center' | 'right'
+      state?: string
+    }
+
+export interface ShotAssetBinding extends AssetVersionReference {
+  direction: string
+  localChange?: ShotLocalChange
+  constraints?: ShotBindingConstraints
+}
+
+export interface Shot {
+  id: string
+  scriptVersionId: string
+  sceneId: string
+  origin?: 'manual'
+  archivedAt?: string
+  sourceRange?: { start: number; end: number }
+  title: string
+  description: string
+  composition: string
+  seconds: number
+  aspect: '9:16' | '16:9' | '1:1'
+  bindings: ShotAssetBinding[]
+}
+
+export interface ShotManifest {
+  id: string
+  projectId: string
+  schemaVersion?: 1
+  episodeId?: string
+  shotRevisionId?: string
+  hash: string
+  createdAt: string
+  shot: Shot
+  projectStyle?: AssetVersionReference
+  source: { scriptVersionId: string; sceneId: string; title: string; text: string; start: number; end: number }
+  assets: Array<{ id: string; type: AssetType; name: string; characterId?: string; version: AssetVersion; direction: string; localChange?: ShotLocalChange; constraints?: ShotBindingConstraints; media?: ProjectMedia[] }>
+  stateSnapshot?: StorySnapshot
+  referenceMedia?: Array<{ mediaId: string; sha256: string; mime: ProjectMedia['mime']; size: number }>
+  generation?: {
+    kind: 'image' | 'video'
+    parameters: { aspect: Shot['aspect']; durationSeconds: number; seed?: number }
+    scope: { mode: 'full_shot'; shotId: string; lockedAssetIds: string[]; changeableAssetIds: string[] }
+  }
+}
+
+export interface ManifestCompileInput { kind?: 'image' | 'video'; seed?: number }
+
+export type ShotReviewSeverity = 'warning' | 'error'
+export type ShotReviewCategory = 'identity' | 'costume' | 'composition' | 'continuity' | 'prop' | 'other'
+
+export interface ShotRuleFinding {
+  code: string
+  severity: ShotReviewSeverity
+  message: string
+  assetId?: string
+}
+
+export interface ShotReviewIssue {
+  id: string
+  category: ShotReviewCategory
+  severity: ShotReviewSeverity
+  description: string
+  status: 'open' | 'resolved'
+  createdAt: string
+  resolvedAt?: string
+}
+
+export interface ShotContinuityReview {
+  shotId: string
+  manifestId: string
+  rules: ShotRuleFinding[]
+  issues: ShotReviewIssue[]
+}
+
+export interface ShotPreview {
+  id: string
+  shotId: string
+  revision: number
+  createdAt: string
+  sha256: string
+}
+
+export type StoryEventChange =
+  | { kind: 'costume'; change: { lookAssetId: string; lookVersionId: string } }
+  | { kind: 'prop_holder'; change: { holderCharacterId: string | null } }
+  | { kind: 'position'; change: { position: 'left' | 'center' | 'right'; detail?: string } }
+  | { kind: 'environment'; change: { description: string } }
+  | { kind: 'note'; change: { text: string } }
+
+export interface StoryEventTarget {
+  scriptVersionId: string
+  sceneId: string
+  subjectAssetId: string
+}
+
+export type StoryEvent = StoryEventTarget & StoryEventChange & { sequence: number }
+export type StoryEventInput = StoryEventTarget & StoryEventChange & { requestId: string }
+
+export interface WorldState {
+  costumes: Record<string, { lookAssetId: string; lookVersionId: string }>
+  propHolders: Record<string, string | null>
+  positions: Record<string, { position: 'left' | 'center' | 'right'; detail?: string }>
+  environments: Record<string, string>
+  notes: { assetId: string; text: string; sequence: number }[]
+}
+
+export interface StorySnapshotInput { versionId: string; sceneId: string }
+
+export interface StorySnapshot {
+  id: string
+  scriptVersionId: string
+  sceneId: string
+  throughSequence: number | null
+  appliedSequences: number[]
+  state: WorldState
+  sha256: string
+}
+
+export type DirectorCanvasNode = { id: string; x: number; y: number } & (
+  | { kind: 'shot'; shotId: string }
+  | { kind: 'note'; text: string }
+  | { kind: 'asset'; assetId: string; versionId: string }
+)
+
+export interface DirectorCanvasBoard {
+  versionId: string
+  revision: number
+  viewport: { x: number; y: number; zoom: number }
+  nodes: DirectorCanvasNode[]
+  edges: { id: string; source: string; target: string }[]
+}
+
+export interface Project extends ProjectSummary {
+  source: SourceScript | null
+  versions: ScriptVersion[]
+  approvedScriptId: string | null
+  defaultStyle?: AssetVersionReference
+  assets: Asset[]
+  assetRequirements?: { scriptVersionId: string; items: AssetRequirement[] }
+  media: ProjectMedia[]
+  shots: Shot[]
+  manifests: ShotManifest[]
+  shotPreviews: ShotPreview[]
+  storyEvents?: StoryEvent[]
+}
+
+export const outlineDuration = { min: 15, max: 300, default: 60 } as const
+
+export interface AddScriptInput { mode: ScriptMode; text: string; durationSeconds?: number }
+export interface AssetVersionInput { description: string; mediaIds?: string[]; profile?: AssetProfile }
+export interface AddAssetInput extends AssetVersionInput { type: AssetType; name: string; characterId?: string }
+export interface AssetReferenceUpgradeInput {
+  targetVersionId: string
+  items: { shotId: string; fromVersionId: string }[]
+}
+export interface CreateShotInput { versionId: string; sceneId: string; title: string }
+export interface ShotOrderInput { versionId: string; shotIds: string[]; previousShotIds: string[] }
+export type UpdateShotInput = Pick<Shot, 'title' | 'description' | 'composition' | 'seconds' | 'aspect' | 'bindings'>

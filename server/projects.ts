@@ -1,0 +1,778 @@
+import { randomUUID } from 'node:crypto'
+import { raw, Router } from 'express'
+import type { PoolClient } from 'pg'
+import { z } from 'zod'
+import type {
+  Asset, AssetProfile, AssetType, AssetVersion, Project, ScriptMode, ScriptVersion,
+  Shot, ShotAssetBinding, ShotManifest, SourceScript, User,
+} from '../shared/domain.ts'
+import { assetReferenceViewKinds, outlineDuration } from '../shared/domain.ts'
+import { generateAssetRequirements } from './asset-requirements.ts'
+import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
+import { pool, transaction } from './db.ts'
+import { directorCanvasRouter } from './director-canvas.ts'
+import { generationJobsRouter } from './generation-jobs.ts'
+import { HttpError } from './http.ts'
+import { findImage, MAX_ASSET_REFERENCES, MAX_MEDIA_SIZE, prepareImage, referenceImages, saveImage } from './media.ts'
+import { projectSummary, provisionProject } from './model/project-store.ts'
+import type { ProjectRow } from './model/project-store.ts'
+import { readProjectState } from './model/read-project.ts'
+import type { ProjectState } from './model/read-project.ts'
+import { writeProjectState } from './model/write-project.ts'
+import { buildScriptVersion, MAX_SCRIPT_LENGTH, readScriptFile } from './script.ts'
+import { analyzeScriptVersion } from './script-analysis.ts'
+import { generateScriptDraft } from './script-drafts.ts'
+import { findScriptOriginal, MAX_SCRIPT_FILE_BYTES, saveScriptOriginal } from './script-original.ts'
+import { planScriptShots } from './script-shot-planning.ts'
+import { decideScriptSuggestion, generateScriptSuggestions } from './script-suggestions.ts'
+import { findShotPreview, saveShotPreview } from './shot-preview.ts'
+import { shotContinuityRouter } from './shot-continuity.ts'
+import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
+import { expandWithDeepSeek, textProvider } from './text-model.ts'
+import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
+
+const columns = 'id, title, revision, created_at, updated_at'
+const uuid = z.string().uuid().transform((value) => value.toLowerCase())
+const text = (max: number) => z.string().max(max).refine((value) => !/[\0\uD800-\uDFFF]/u.test(value))
+const requiredText = (max: number) => text(max).refine((value) => Boolean(value.trim()))
+const scriptText = requiredText(MAX_SCRIPT_LENGTH)
+const versionAction = z.object({ versionId: uuid })
+const referenceViews = z.array(z.strictObject({ mediaId: uuid, view: z.enum(assetReferenceViewKinds) })).max(MAX_ASSET_REFERENCES)
+const assetProfile = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('character'), appearance: text(1000), physique: text(1000), identifyingFeatures: text(1000), referenceViews }),
+  z.strictObject({ type: z.literal('location'), layout: text(1000), fixedObjects: text(1000), lighting: text(1000), referenceViews }),
+  z.strictObject({ type: z.literal('look'), clothing: text(1000), makeup: text(1000), hair: text(1000), accessories: text(1000), equipment: text(1000), referenceViews }),
+  z.strictObject({ type: z.literal('prop'), shape: text(1000), scale: text(1000), state: text(1000), holderCharacterId: uuid.optional(), referenceViews }),
+  z.strictObject({ type: z.literal('style'), palette: text(1000), linework: text(1000), lighting: text(1000), realism: text(1000), conventions: text(1000), referenceViews }),
+])
+const assetVersionInput = z.object({
+  description: requiredText(4000), mediaIds: z.array(uuid).max(MAX_ASSET_REFERENCES).optional(), profile: assetProfile.optional(),
+})
+const bindingReference = z.strictObject({ assetId: uuid, versionId: uuid })
+const position = z.enum(['left', 'center', 'right']).optional()
+const spatialConstraints = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('character'), position, depth: z.enum(['foreground', 'midground', 'background']).optional(),
+    facing: z.enum(['camera', 'left', 'right', 'away']).optional(), size: z.enum(['small', 'medium', 'large']).optional(),
+    action: text(500).optional(),
+  }),
+  z.strictObject({ kind: z.literal('prop'), position, holderCharacterId: uuid.optional(), state: text(500).optional() }),
+])
+const bindingInput = z.object({
+  ...bindingReference.shape, direction: text(1000), localChange: z.enum(['locked', 'allowed']).optional(),
+  constraints: spatialConstraints.optional(),
+})
+const upgradeReferencesInput = z.strictObject({
+  targetVersionId: uuid,
+  items: z.array(z.strictObject({ shotId: uuid, fromVersionId: uuid })).min(1).max(100)
+    .refine((items) => new Set(items.map(({ shotId }) => shotId)).size === items.length),
+})
+const shotTitle = requiredText(120).transform((value) => value.trim())
+const shotIds = z.array(uuid).min(1).max(4000).refine((ids) => new Set(ids).size === ids.length)
+const shotInput = z.object({
+  title: shotTitle,
+  description: requiredText(4000),
+  composition: text(4000),
+  seconds: z.number().int().min(1).max(120),
+  aspect: z.enum(['9:16', '16:9', '1:1']),
+  bindings: z.array(bindingInput).max(30),
+})
+const assetInput = assetVersionInput.extend({
+  type: z.enum(['character', 'look', 'location', 'prop', 'style']),
+  name: requiredText(120).transform((value) => value.trim()),
+  characterId: uuid.optional(),
+})
+
+async function project(client: PoolClient, row: ProjectRow): Promise<Project> {
+  return { ...projectSummary(row), ...await readProjectState(client, row.id) }
+}
+
+function ownedRow(row: ProjectRow | undefined): ProjectRow {
+  if (!row) throw new HttpError(404, '找不到这个项目。')
+  return row
+}
+
+async function readOwnedProject(id: string, userId: string) {
+  return transaction(async (client) => {
+    const { rows: [row] } = await client.query<ProjectRow>(
+      `SELECT ${columns} FROM public.projects WHERE id = $1 AND owner_id = $2 FOR SHARE`, [id, userId],
+    )
+    return project(client, ownedRow(row))
+  })
+}
+
+async function changeProject(
+  id: string,
+  userId: string,
+  change: (record: ProjectState, client: PoolClient) => boolean | Promise<boolean>,
+): Promise<Project> {
+  if (!uuid.safeParse(id).success) throw new HttpError(404, '找不到这个项目。')
+  const changed = await transaction(async (client) => {
+    const { rows: [existing] } = await client.query<ProjectRow>(
+      `SELECT ${columns} FROM public.projects WHERE id = $1 AND owner_id = $2 FOR UPDATE`,
+      [id, userId],
+    )
+    if (!existing) {
+      await recordSecurityEvent(client, { action: 'project.access_denied', accountId: userId, projectId: id })
+      return null
+    }
+    const previous = await readProjectState(client, existing.id)
+    const record = structuredClone(previous)
+    if (!(await change(record, client))) return { ...projectSummary(existing), ...previous }
+    await writeProjectState(client, existing.id, userId, previous, record, false)
+    const updated = await client.query<ProjectRow>(
+      `UPDATE public.projects SET revision = revision + 1, updated_at = clock_timestamp()
+       WHERE id = $1 AND owner_id = $2 RETURNING ${columns}`,
+      [existing.id, userId],
+    )
+    return project(client, ownedRow(updated.rows[0]))
+  })
+  if (!changed) throw new HttpError(404, '找不到这个项目。')
+  return changed
+}
+
+async function addScript(
+  record: ProjectState,
+  mode: ScriptMode,
+  text: string,
+  { filename, localOnly = false }: { filename?: string; localOnly?: boolean } = {},
+) {
+  if (record.source) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
+  const source: SourceScript = { id: randomUUID(), mode, text, filename, createdAt: new Date().toISOString() }
+  const generated = mode === 'import' || localOnly ? null : await expandWithDeepSeek(mode, text)
+  const kind = mode === 'import' ? 'parsed' : generated ? 'generated' : 'template'
+  record.versions.push(buildScriptVersion(source, kind, generated ?? undefined))
+  record.source = source
+  return source
+}
+
+function findVersion(record: ProjectState, versionId: string): ScriptVersion {
+  const version = record.versions.find((item) => item.id === versionId)
+  if (!version) throw new HttpError(404, '找不到这个剧本版本。')
+  return version
+}
+
+function findAsset(record: ProjectState, assetId: string): Asset {
+  const asset = record.assets.find((item) => item.id === assetId.toLowerCase())
+  if (!asset) throw new HttpError(404, '找不到这个资产。')
+  return asset
+}
+
+function requireActiveAsset(asset: Asset) {
+  if (asset.archivedAt) throw new HttpError(409, '请先恢复此资产，再更改它的版本或引用。')
+}
+
+function findShot(record: ProjectState, shotId: string): Shot {
+  const shot = record.shots.find((item) => item.id === shotId.toLowerCase())
+  if (!shot) throw new HttpError(404, '找不到这个镜头。')
+  return shot
+}
+
+function requireActiveShot(shot: Shot) {
+  if (shot.archivedAt) throw new HttpError(409, '请先恢复此镜头，再编辑或生成。')
+}
+
+function sameShotOrder(left: string[], right: string[]) {
+  return left.length === right.length && left.every((id, index) => id === right[index])
+}
+
+function newAssetVersion(record: ProjectState, type: AssetType, input: {
+  description: string; mediaIds?: string[]; profile?: AssetProfile
+}): AssetVersion {
+  const media = referenceImages(record.media, input.mediaIds)
+  const mediaIds = media?.map((image) => image.id)
+  if (input.profile) {
+    if (input.profile.type !== type) throw new HttpError(422, '资料类型必须与该资产一致。')
+    if (input.profile.type === 'prop' && input.profile.holderCharacterId) {
+      const holderId = input.profile.holderCharacterId
+      if (!record.assets.some((asset) => asset.id === holderId && asset.type === 'character')) {
+        throw new HttpError(422, '道具持有人必须是本项目的角色。')
+      }
+    }
+    const referenced = new Set(input.profile.referenceViews.map(({ mediaId }) => mediaId))
+    if (referenced.size !== input.profile.referenceViews.length || [...referenced].some((id) => !mediaIds?.includes(id))) {
+      throw new HttpError(422, '每张参考图只能设置一个视角，且必须属于本版本的参考图。')
+    }
+  }
+  return {
+    id: randomUUID(), description: input.description, createdAt: new Date().toISOString(), mediaIds,
+    ...(input.profile ? { profile: input.profile } : {}),
+  }
+}
+
+function bindingDetails(record: ProjectState, bindings: ShotAssetBinding[]): ShotManifest['assets'] {
+  const assetIds = new Set<string>()
+  const characterIds = new Set<string>()
+  const charactersWithLooks = new Set<string>()
+  const requiredHolders = new Set<string>()
+  let hasLocation = false
+  const details: ShotManifest['assets'] = []
+
+  for (const binding of bindings) {
+    const asset = findAsset(record, binding.assetId)
+    if (assetIds.has(asset.id)) throw new HttpError(422, '同一镜头只能绑定同一资产的一种版本。')
+    assetIds.add(asset.id)
+
+    const version = asset.versions.find((item) => item.id === binding.versionId)
+    if (!version || (!version.approvedAt && !version.approved && version.id !== asset.approvedVersionId)) {
+      throw new HttpError(422, '镜头只能绑定已批准的资产版本。')
+    }
+    if (asset.type === 'location') {
+      if (hasLocation) throw new HttpError(422, '同一镜头只能绑定一个主场景。')
+      hasLocation = true
+    }
+    if (asset.type === 'character') characterIds.add(asset.id)
+    if (binding.constraints) {
+      if (binding.constraints.kind !== asset.type) throw new HttpError(422, '站位或持有关系必须与绑定的资产类型一致。')
+      if (binding.constraints.kind === 'prop' && binding.constraints.holderCharacterId) {
+        requiredHolders.add(binding.constraints.holderCharacterId)
+      }
+    }
+    if (asset.type === 'look') {
+      if (!asset.characterId || charactersWithLooks.has(asset.characterId)) {
+        throw new HttpError(422, '同一镜头中，每个角色只可使用一种外观。')
+      }
+      charactersWithLooks.add(asset.characterId)
+    }
+
+    const { approved: _legacyApproval, ...versionSnapshot } = version
+    const snapshot = {
+      id: asset.id, type: asset.type, name: asset.name, characterId: asset.characterId,
+      version: versionSnapshot, direction: binding.direction, media: referenceImages(record.media, version.mediaIds),
+      ...(binding.localChange ? { localChange: binding.localChange } : {}),
+      ...(binding.constraints ? { constraints: binding.constraints } : {}),
+    }
+    details.push(snapshot)
+  }
+
+  for (const characterId of charactersWithLooks) {
+    if (!characterIds.has(characterId)) throw new HttpError(422, '绑定外观时，请同时绑定所属角色的已批准版本。')
+  }
+  for (const holderId of requiredHolders) {
+    if (!characterIds.has(holderId)) throw new HttpError(422, '道具持有人必须是此镜头内已绑定的角色。')
+  }
+  return details
+}
+
+export const projectRouter = Router()
+projectRouter.use('/:id/canvas', directorCanvasRouter)
+projectRouter.use('/:id/shots/:shotId/review', shotContinuityRouter)
+projectRouter.use('/:id/generation/jobs', generationJobsRouter)
+
+projectRouter.get('/', async (_req, res) => {
+  const user = res.locals.user as User
+  const { rows } = await pool.query<ProjectRow>(
+    `SELECT ${columns} FROM projects WHERE owner_id = $1 ORDER BY updated_at DESC, id DESC`,
+    [user.id],
+  )
+  res.json(rows.map(projectSummary))
+})
+
+projectRouter.post('/', async (req, res) => {
+  const user = res.locals.user as User
+  const { title } = z.object({ title: requiredText(120).transform((value) => value.trim()) }).parse(req.body)
+  const created = await transaction(async (client) => {
+    const { rows: [row] } = await client.query<ProjectRow>(
+      `INSERT INTO public.projects (id, owner_id, title) VALUES ($1, $2, $3) RETURNING ${columns}`,
+      [randomUUID(), user.id, title],
+    )
+    await provisionProject(client, row.id, user.id, row.title, row.created_at)
+    await recordProjectEvent(client, row.id, user.id, { action: 'project.created', subjectId: row.id, facts: {} })
+    return project(client, row)
+  })
+  res.status(201).json(created)
+})
+
+projectRouter.get('/:id', async (req, res) => {
+  const user = res.locals.user as User
+  if (!uuid.safeParse(req.params.id).success) throw new HttpError(404, '找不到这个项目。')
+  res.json(await readOwnedProject(req.params.id, user.id))
+})
+
+projectRouter.patch('/:id/default-style', async (req, res) => {
+  const { binding } = z.strictObject({ binding: bindingReference.nullable() }).parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    if (binding) {
+      const asset = findAsset(record, binding.assetId)
+      requireActiveAsset(asset)
+      if (asset.type !== 'style') throw new HttpError(422, '项目默认画风只能选择画风资产。')
+      const version = asset.versions.find(({ id }) => id === binding.versionId)
+      if (!version) throw new HttpError(404, '找不到这个画风版本。')
+      if (!version.approvedAt && !version.approved) throw new HttpError(422, '请选择已批准的画风版本。')
+      if (record.defaultStyle?.assetId === binding.assetId && record.defaultStyle.versionId === binding.versionId) return false
+      record.defaultStyle = binding
+    } else {
+      if (!record.defaultStyle) return false
+      delete record.defaultStyle
+    }
+    await recordProjectEvent(client, req.params.id, user.id, {
+      action: 'project.default_style_changed', subjectId: req.params.id,
+      facts: { assetId: binding?.assetId ?? null, versionId: binding?.versionId ?? null },
+    })
+    return true
+  }))
+})
+
+projectRouter.post('/:id/story/events', async (req, res) => {
+  const input = storyEventInput.parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, (record, client) =>
+    confirmStoryEvent(client, req.params.id, user.id, record, input)))
+})
+
+projectRouter.post('/:id/story/snapshots', async (req, res) => {
+  const projectId = uuid.safeParse(req.params.id)
+  if (!projectId.success) throw new HttpError(404, '找不到这个项目。')
+  const { versionId, sceneId } = storySnapshotInput.parse(req.body)
+  const user = res.locals.user as User
+  res.json(await snapshotStoryScene(projectId.data, user.id, versionId, sceneId))
+})
+
+projectRouter.post('/:id/media', async (req, res, next) => {
+  const user = res.locals.user as User
+  if (!uuid.safeParse(req.params.id).success) throw new HttpError(404, '找不到这个项目。')
+  const { rowCount } = await pool.query('SELECT 1 FROM projects WHERE id = $1 AND owner_id = $2', [req.params.id, user.id])
+  if (!rowCount) {
+    await recordSecurityEvent(pool, { action: 'project.access_denied', accountId: user.id, projectId: req.params.id })
+    throw new HttpError(404, '找不到这个项目。')
+  }
+  next()
+}, raw({ type: 'application/octet-stream', limit: MAX_MEDIA_SIZE }), async (req, res) => {
+  const name = requiredText(255).parse(req.query.filename)
+  const filename = name.split(/[\\/]/u).at(-1)?.trim()
+  if (!filename) throw new HttpError(400, '参考图片文件名无效。')
+  const image = prepareImage(filename, req.body)
+  const user = res.locals.user as User
+  res.status(201).json(await changeProject(req.params.id, user.id, async (record, client) => {
+    await saveImage(client, req.params.id, record.media, image)
+    return true
+  }))
+})
+
+projectRouter.get('/:id/media/:mediaId', async (req, res) => {
+  const user = res.locals.user as User
+  if (!uuid.safeParse(req.params.id).success || !uuid.safeParse(req.params.mediaId).success) {
+    throw new HttpError(404, '找不到这张参考图片。')
+  }
+  const image = await findImage(req.params.id, user.id, req.params.mediaId)
+  if (!image) throw new HttpError(404, '找不到这张参考图片。')
+  res.set({
+    'Content-Type': image.mime,
+    'Content-Length': String(image.content.length),
+    'Cache-Control': 'no-store',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Content-Type-Options': 'nosniff',
+  }).end(image.content)
+})
+
+projectRouter.post('/:id/script', async (req, res) => {
+  const { mode, text, localOnly, durationSeconds } = z.object({
+    mode: z.enum(['import', 'outline', 'idea']),
+    text: scriptText,
+    localOnly: z.boolean().optional(),
+    durationSeconds: z.number().int().min(outlineDuration.min).max(outlineDuration.max).optional(),
+  }).parse(req.body)
+  if (mode !== 'import' && text.length > 8000) throw new HttpError(422, '一句话创意或大纲最长 8,000 字。')
+  const user = res.locals.user as User
+  const useWorkflow = mode === 'idea' ? !localOnly
+    : mode === 'outline' && (localOnly || durationSeconds !== undefined || textProvider === 'local-template')
+  if (mode !== 'import' && useWorkflow) {
+    const id = uuid.safeParse(req.params.id)
+    if (!id.success) throw new HttpError(404, '找不到这个项目。')
+    await generateScriptDraft(id.data, user.id, mode, {
+      text, ...(mode === 'outline' && durationSeconds !== undefined ? { durationSeconds } : {}),
+    })
+    return res.status(201).json(await readOwnedProject(id.data, user.id))
+  }
+  res.status(201).json(await changeProject(req.params.id, user.id, async (record) => {
+    await addScript(record, mode, text, { localOnly })
+    return true
+  }))
+})
+
+projectRouter.post('/:id/script/:mode/resume', async (req, res) => {
+  const input = z.object({ id: uuid, mode: z.enum(['idea', 'outline']) }).safeParse(req.params)
+  if (!input.success) throw new HttpError(404, '找不到这个创作任务。')
+  const { id, mode } = input.data
+  const user = res.locals.user as User
+  await generateScriptDraft(id, user.id, mode)
+  res.json(await readOwnedProject(id, user.id))
+})
+
+projectRouter.post('/:id/script/import', raw({
+  type: 'application/octet-stream', limit: MAX_SCRIPT_FILE_BYTES, inflate: false,
+}), async (req, res) => {
+  const name = requiredText(255).parse(req.query.filename)
+  const filename = name.split(/[\\/]/u).at(-1)?.trim()
+  if (!filename || /[\u0000-\u001f\u007f-\u009f]/u.test(filename) || !Buffer.isBuffer(req.body)) {
+    throw new HttpError(400, '请选择文件名有效的剧本文件。')
+  }
+  const content = req.body
+  const user = res.locals.user as User
+  res.status(201).json(await changeProject(req.params.id, user.id, async (record, client) => {
+    if (record.source) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
+    const text = await readScriptFile(filename, content)
+    const source = await addScript(record, 'import', text, { filename })
+    source.file = await saveScriptOriginal(client, req.params.id, filename, content)
+    return true
+  }))
+})
+
+projectRouter.get('/:id/script/original', async (req, res) => {
+  const user = res.locals.user as User
+  const id = uuid.safeParse(req.params.id)
+  const file = id.success ? await findScriptOriginal(id.data, user.id) : undefined
+  if (!file) throw new HttpError(404, '找不到可下载的原稿文件。')
+  res.attachment(file.filename).set({
+    'Content-Type': 'application/octet-stream',
+    'Content-Length': String(file.content.length),
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  }).end(file.content)
+})
+
+projectRouter.post('/:id/script/versions', async (req, res) => {
+  const { text, baseVersionId } = z.object({ text: scriptText, baseVersionId: uuid }).parse(req.body)
+  const user = res.locals.user as User
+  res.status(201).json(await changeProject(req.params.id, user.id, (record) => {
+    const { source } = record
+    const base = findVersion(record, baseVersionId)
+    if (!source || base.sourceId !== source.id) throw new HttpError(422, '该版本缺少可追溯的原稿。')
+    const version = { ...buildScriptVersion(source, 'edited', text), baseVersionId }
+    record.versions.push(version)
+    return true
+  }))
+})
+
+projectRouter.post('/:id/script/versions/:versionId/analysis', async (req, res) => {
+  const ids = z.object({ id: uuid, versionId: uuid }).safeParse(req.params)
+  if (!ids.success) throw new HttpError(404, '找不到这个剧本版本。')
+  const { id, versionId } = ids.data
+  const user = res.locals.user as User
+  await analyzeScriptVersion(id, versionId, user.id)
+  res.json(await readOwnedProject(id, user.id))
+})
+
+projectRouter.post('/:id/script/versions/:versionId/suggestions', async (req, res) => {
+  const ids = z.object({ id: uuid, versionId: uuid }).safeParse(req.params)
+  if (!ids.success) throw new HttpError(404, '找不到这个剧本版本。')
+  const { id, versionId } = ids.data
+  const user = res.locals.user as User
+  await generateScriptSuggestions(id, versionId, user.id)
+  res.json(await readOwnedProject(id, user.id))
+})
+
+projectRouter.post('/:id/script/versions/:versionId/suggestions/:suggestionId/decision', async (req, res) => {
+  const ids = z.object({ id: uuid, versionId: uuid, suggestionId: uuid }).safeParse(req.params)
+  if (!ids.success) throw new HttpError(404, '找不到这条优化建议。')
+  const { decision } = z.strictObject({ decision: z.enum(['accepted', 'rejected']) }).parse(req.body)
+  const { id, versionId, suggestionId } = ids.data
+  const user = res.locals.user as User
+  await decideScriptSuggestion(id, versionId, suggestionId, user.id, decision)
+  res.json(await readOwnedProject(id, user.id))
+})
+
+projectRouter.post('/:id/script/approve', async (req, res) => {
+  const { versionId } = versionAction.parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, (record) => {
+    const version = findVersion(record, versionId)
+    if (record.approvedScriptId === version.id) return false
+    record.approvedScriptId = version.id
+    return true
+  }))
+})
+
+projectRouter.post('/:id/shots/from-script', async (req, res) => {
+  const user = res.locals.user as User
+  const { versionId } = z.object({ versionId: uuid.optional() }).parse(req.body ?? {})
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    if (!record.approvedScriptId) throw new HttpError(409, '请先批准正式剧本版本。')
+    if (versionId && versionId !== record.approvedScriptId) throw new HttpError(409, '正式剧本已切换，请刷新后重新生成分镜。')
+    const version = findVersion(record, record.approvedScriptId)
+    const current = record.shots.filter((shot) => shot.scriptVersionId === version.id && shot.origin !== 'manual')
+    const legacyScenes = new Set(current.filter((shot) => !shot.sourceRange).map((shot) => shot.sceneId))
+    const sourceKey = ({ sceneId, sourceRange }: { sceneId: string; sourceRange?: Shot['sourceRange'] }) =>
+      `${sceneId}/${sourceRange?.start}/${sourceRange?.end}`
+    const covered = new Set(current.map(sourceKey))
+    const pending = planScriptShots(version).filter((shot) => !legacyScenes.has(shot.sceneId) && !covered.has(sourceKey(shot)))
+    if (!pending.length) return false
+
+    for (const draft of pending) {
+      record.shots.push({
+        ...draft,
+        id: randomUUID(),
+        scriptVersionId: version.id,
+        composition: '',
+        aspect: '9:16',
+        bindings: [],
+      })
+    }
+    await recordProjectEvent(client, req.params.id, user.id, {
+      action: 'storyboard.created', subjectId: version.id, facts: { shotCount: pending.length },
+    })
+    return true
+  }))
+})
+
+projectRouter.post('/:id/shots', async (req, res) => {
+  const { versionId, sceneId, title } = z.strictObject({ versionId: uuid, sceneId: uuid, title: shotTitle }).parse(req.body)
+  const user = res.locals.user as User
+  const result = await changeProject(req.params.id, user.id, async (record, client) => {
+    if (record.approvedScriptId !== versionId) throw new HttpError(409, '请从当前正式剧本添加镜头。')
+    const version = findVersion(record, versionId)
+    const scene = version.scenes.find((entry) => entry.id === sceneId)
+    if (!scene) throw new HttpError(404, '找不到这个场次。')
+    const shot: Shot = {
+      id: randomUUID(), scriptVersionId: versionId, sceneId, title,
+      origin: 'manual', sourceRange: { start: scene.start, end: scene.end },
+      description: scene.text.trim().slice(0, 4000).replace(/[\uD800-\uDBFF]$/u, '') || title,
+      composition: '', seconds: 6, aspect: '9:16', bindings: [],
+    }
+    record.shots.push(shot)
+    await recordProjectEvent(client, req.params.id, user.id, {
+      action: 'shot.created', subjectId: shot.id, facts: { scriptVersionId: versionId, sceneId },
+    })
+    return true
+  })
+  res.status(201).json(result)
+})
+
+projectRouter.patch('/:id/shots/order', async (req, res) => {
+  const input = z.strictObject({ versionId: uuid, shotIds, previousShotIds: shotIds }).parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    findVersion(record, input.versionId)
+    const isIncluded = (shot: Shot) => shot.scriptVersionId === input.versionId && !shot.archivedAt
+    const active = record.shots.filter(isIncluded)
+    const byId = new Map(active.map((shot) => [shot.id, shot]))
+    const desired = input.shotIds.map((id) => {
+      const shot = byId.get(id)
+      if (!shot) throw new HttpError(404, '找不到这个版本内的可排序镜头。')
+      return shot
+    })
+    const currentIds = active.map(({ id }) => id)
+    if (sameShotOrder(currentIds, input.shotIds)) return false
+    if (desired.length !== active.length || !sameShotOrder(currentIds, input.previousShotIds)) {
+      throw new HttpError(409, '镜头顺序已变化，请刷新后重试。')
+    }
+    let index = 0
+    record.shots = record.shots.map((shot) => isIncluded(shot) ? desired[index++] : shot)
+    await recordProjectEvent(client, req.params.id, user.id, {
+      action: 'shot.order_changed', subjectId: input.versionId, facts: { shotIds: input.shotIds },
+    })
+    return true
+  }))
+})
+
+projectRouter.post('/:id/shots/:shotId/archive', async (req, res) => {
+  const { archived } = z.strictObject({ archived: z.boolean() }).parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    const shot = findShot(record, req.params.shotId)
+    if (Boolean(shot.archivedAt) === archived) return false
+    if (archived) shot.archivedAt = new Date().toISOString()
+    else delete shot.archivedAt
+    await recordProjectEvent(client, req.params.id, user.id, {
+      action: archived ? 'shot.archived' : 'shot.restored', subjectId: shot.id, facts: {},
+    })
+    return true
+  }))
+})
+
+projectRouter.patch('/:id/shots/:shotId', async (req, res) => {
+  const input = shotInput.parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, (record) => {
+    const shot = findShot(record, req.params.shotId)
+    requireActiveShot(shot)
+    const original = new Map(shot.bindings.map((binding) => [binding.assetId, binding.versionId]))
+    for (const binding of input.bindings) {
+      if (original.get(binding.assetId) !== binding.versionId && findAsset(record, binding.assetId).archivedAt) {
+        throw new HttpError(422, '已归档的资产不能新绑定或切换镜头版本。')
+      }
+    }
+    bindingDetails(record, input.bindings)
+    Object.assign(shot, input)
+    return true
+  }))
+})
+
+projectRouter.post('/:id/shots/:shotId/manifests', async (req, res) => {
+  const input = manifestCompileInput.parse(req.body ?? {})
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    const shot = findShot(record, req.params.shotId)
+    requireActiveShot(shot)
+    const version = findVersion(record, shot.scriptVersionId)
+    const scene = version.scenes.find((item) => item.id === shot.sceneId)
+    if (!scene) throw new HttpError(422, '镜头缺少可追溯的剧本场次。')
+    const { start, end } = shot.sourceRange ?? scene
+    const explicitStyle = shot.bindings.some(({ assetId }) => findAsset(record, assetId).type === 'style')
+    const projectStyle = explicitStyle ? undefined : record.defaultStyle
+    const effectiveBindings: ShotAssetBinding[] = projectStyle
+      ? [...shot.bindings, { ...projectStyle, direction: '', localChange: 'locked' }]
+      : shot.bindings
+    const baseline = {
+      projectId: req.params.id.toLowerCase(),
+      shot,
+      source: {
+        scriptVersionId: version.id, sceneId: scene.id, title: scene.title, text: version.text.slice(start, end), start, end,
+      },
+      assets: bindingDetails(record, effectiveBindings),
+      ...(projectStyle ? { projectStyle } : {}),
+    }
+    const manifest = await compileShotManifest(client, baseline, version, record.storyEvents ?? [], record.manifests, input)
+    if (!manifest) return false
+    record.manifests.push(manifest)
+    return true
+  }))
+})
+
+projectRouter.post('/:id/shots/:shotId/preview', async (req, res) => {
+  const { taskId } = z.object({ taskId: uuid }).parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, (record, client) => {
+    const shot = findShot(record, req.params.shotId)
+    requireActiveShot(shot)
+    const ordinal = record.shots.filter((item) => item.scriptVersionId === shot.scriptVersionId && !item.archivedAt)
+      .findIndex((item) => item.id === shot.id) + 1
+    return saveShotPreview(client, req.params.id, record.shotPreviews, taskId, shot, ordinal)
+  }))
+})
+
+projectRouter.get('/:id/shots/:shotId/preview/:previewId', async (req, res) => {
+  const user = res.locals.user as User
+  const ids = z.object({ id: uuid, shotId: uuid, previewId: uuid }).safeParse(req.params)
+  if (!ids.success) throw new HttpError(404, '找不到这个镜头的占位图。')
+  const { id, shotId, previewId } = ids.data
+  const content = await findShotPreview(id, user.id, shotId, previewId)
+  if (!content) throw new HttpError(404, '找不到这个镜头的占位图。')
+  res.set({
+    'Content-Type': 'image/svg+xml; charset=utf-8',
+    'Content-Length': String(content.length),
+    'Content-Security-Policy': "sandbox; default-src 'none'",
+    'Cache-Control': 'no-store',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Content-Type-Options': 'nosniff',
+  }).end(content)
+})
+
+projectRouter.post('/:id/assets/requirements', async (req, res) => {
+  const ids = z.object({ id: uuid }).safeParse(req.params)
+  if (!ids.success) throw new HttpError(404, '找不到这个项目。')
+  const { versionId } = versionAction.parse(req.body)
+  const { id: projectId } = ids.data
+  const user = res.locals.user as User
+  await generateAssetRequirements(projectId, versionId, user.id)
+  res.json(await readOwnedProject(projectId, user.id))
+})
+
+projectRouter.post('/:id/assets', async (req, res) => {
+  const { type, name, characterId, ...input } = assetInput.parse(req.body)
+  const user = res.locals.user as User
+  res.status(201).json(await changeProject(req.params.id, user.id, (record) => {
+    if (type === 'look') {
+      if (!characterId || findAsset(record, characterId).type !== 'character') {
+        throw new HttpError(422, '请为外观选择此项目内的角色。')
+      }
+    } else if (characterId) {
+      throw new HttpError(422, '只有外观资产可以指定所属角色。')
+    }
+    const version = newAssetVersion(record, type, input)
+    record.assets.push({ id: randomUUID(), type, name, characterId, versions: [version], approvedVersionId: null })
+    return true
+  }))
+})
+
+projectRouter.post('/:id/assets/:assetId/versions', async (req, res) => {
+  const input = assetVersionInput.parse(req.body)
+  const user = res.locals.user as User
+  res.status(201).json(await changeProject(req.params.id, user.id, (record) => {
+    const asset = findAsset(record, req.params.assetId)
+    requireActiveAsset(asset)
+    asset.versions.push(newAssetVersion(record, asset.type, input))
+    return true
+  }))
+})
+
+projectRouter.post('/:id/assets/:assetId/approve', async (req, res) => {
+  const { versionId } = versionAction.parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, (record) => {
+    const asset = findAsset(record, req.params.assetId)
+    requireActiveAsset(asset)
+    const version = asset.versions.find((item) => item.id === versionId)
+    if (!version) throw new HttpError(404, '找不到这个资产版本。')
+    if (asset.approvedVersionId === version.id && (version.approvedAt || version.approved)) return false
+    const approvedAt = new Date().toISOString()
+    if (!version.approved) version.approvedAt ??= approvedAt
+    asset.approvedVersionId = version.id
+    return true
+  }))
+})
+
+projectRouter.post('/:id/assets/:assetId/selection', async (req, res) => {
+  const { versionId } = versionAction.parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, (record) => {
+    const asset = findAsset(record, req.params.assetId)
+    requireActiveAsset(asset)
+    const version = asset.versions.find((item) => item.id === versionId)
+    if (!version) throw new HttpError(404, '找不到这个资产版本。')
+    if (!version.approvedAt && !version.approved) throw new HttpError(422, '请先批准此版本，再选为正式版本。')
+    if (asset.approvedVersionId === version.id) return false
+    asset.approvedVersionId = version.id
+    return true
+  }))
+})
+
+projectRouter.post('/:id/assets/:assetId/references/upgrade', async (req, res) => {
+  const { targetVersionId, items } = upgradeReferencesInput.parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    const asset = findAsset(record, req.params.assetId)
+    requireActiveAsset(asset)
+    if (asset.approvedVersionId !== targetVersionId) {
+      throw new HttpError(409, '资产的正式版本已切换，请刷新后重新选择镜头。')
+    }
+
+    const updated: string[] = []
+    for (const { shotId, fromVersionId } of items) {
+      const shot = findShot(record, shotId)
+      requireActiveShot(shot)
+      const binding = shot.bindings.find(({ assetId }) => assetId === asset.id)
+      if (!binding) throw new HttpError(422, '选中的镜头没有绑定该资产。')
+      if (binding.versionId === targetVersionId) continue
+      if (binding.versionId !== fromVersionId) {
+        throw new HttpError(409, '选中的镜头已有不同的资产绑定，请刷新后重新选择。')
+      }
+      binding.versionId = targetVersionId
+      bindingDetails(record, shot.bindings)
+      updated.push(shot.id)
+    }
+    if (!updated.length) return false
+    await recordProjectEvent(client, req.params.id, user.id, {
+      action: 'asset.references_upgraded', subjectId: asset.id, facts: { targetVersionId, shotIds: updated },
+    })
+    return true
+  }))
+})
+
+projectRouter.post('/:id/assets/:assetId/archive', async (req, res) => {
+  const { archived } = z.strictObject({ archived: z.boolean() }).parse(req.body)
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    const asset = findAsset(record, req.params.assetId)
+    if (Boolean(asset.archivedAt) === archived) return false
+    if (archived && record.defaultStyle?.assetId === asset.id) {
+      throw new HttpError(409, '请先切换或清除项目默认画风，再归档此资产。')
+    }
+    if (archived) asset.archivedAt = new Date().toISOString()
+    else delete asset.archivedAt
+    await recordProjectEvent(client, req.params.id, user.id, {
+      action: archived ? 'asset.archived' : 'asset.restored', subjectId: asset.id, facts: {},
+    })
+    return true
+  }))
+})

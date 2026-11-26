@@ -1,0 +1,10 @@
+CREATE TABLE public.script_import_files (
+  project_id uuid NOT NULL,
+  id uuid NOT NULL,
+  kind text GENERATED ALWAYS AS ('document') STORED,
+  content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 2097152),
+  PRIMARY KEY (project_id, id),
+  FOREIGN KEY (project_id, id, kind) REFERENCES manju_domain.media_files (project_id, id, kind)
+);
+CREATE TRIGGER immutable_record BEFORE UPDATE ON public.script_import_files
+  FOR EACH ROW EXECUTE FUNCTION manju_domain.reject_immutable_update();

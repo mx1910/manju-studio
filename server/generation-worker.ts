@@ -1,0 +1,159 @@
+import { randomUUID } from 'node:crypto'
+import type { PoolClient } from 'pg'
+import { z } from 'zod'
+import { recordProjectEvent } from './audit.ts'
+import { transaction } from './db.ts'
+import { HttpError } from './http.ts'
+
+interface JobKey {
+  projectId: string
+  jobId: string
+}
+
+interface JobLease extends JobKey {
+  leaseToken: string
+}
+
+interface ClaimedJob extends JobLease {
+  episodeId: string
+  shotId: string
+  manifestId: string
+  kind: 'image' | 'video'
+}
+
+interface JobOutcome {
+  state: 'succeeded' | 'failed'
+  actualUnits: number
+}
+
+interface LockedJob {
+  state: string
+  requested_by: string
+  reserved_units: number
+}
+
+const uuid = z.string().uuid()
+
+function checkJobKey({ projectId, jobId }: JobKey) {
+  if (!uuid.safeParse(projectId).success || !uuid.safeParse(jobId).success) {
+    throw new HttpError(404, '找不到这个生成任务。')
+  }
+}
+
+function checkLeaseToken(leaseToken: string) {
+  if (!uuid.safeParse(leaseToken).success) throw new HttpError(409, '生成任务租约无效。')
+}
+
+async function lockJob(client: PoolClient, { projectId, jobId }: JobKey): Promise<LockedJob> {
+  const { rows: [job] } = await client.query<LockedJob>(`
+    SELECT state, requested_by, reserved_units FROM manju_domain.generation_jobs
+    WHERE project_id = $1 AND id = $2 FOR UPDATE`, [projectId, jobId])
+  if (!job) throw new HttpError(404, '找不到这个生成任务。')
+  return job
+}
+
+export async function claimGenerationJob(leaseMs = 30_000): Promise<ClaimedJob | null> {
+  if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new HttpError(400, '生成任务租约时长无效。')
+  return transaction(async (client) => {
+    const { rows: [job] } = await client.query<ClaimedJob>(`
+      WITH next_job AS (
+        SELECT project_id, id FROM manju_domain.generation_jobs
+        WHERE state = 'queued'
+        ORDER BY created_at, project_id, id
+        LIMIT 1 FOR UPDATE SKIP LOCKED
+      )
+      UPDATE manju_domain.generation_jobs AS job
+      SET state = 'running', lease_token = $1,
+          lease_expires_at = clock_timestamp() + ($2::double precision * interval '1 millisecond')
+      FROM next_job
+      WHERE job.project_id = next_job.project_id AND job.id = next_job.id
+      RETURNING job.project_id AS "projectId", job.id AS "jobId", job.lease_token AS "leaseToken",
+                job.episode_id AS "episodeId", job.shot_id AS "shotId", job.manifest_id AS "manifestId", job.kind`,
+    [randomUUID(), leaseMs])
+    return job ?? null
+  })
+}
+
+export async function recordGenerationSubmission(lease: JobLease, externalTaskId: string): Promise<void> {
+  checkJobKey(lease)
+  checkLeaseToken(lease.leaseToken)
+  if (typeof externalTaskId !== 'string' || !externalTaskId.trim() || /[\0\uD800-\uDFFF]/u.test(externalTaskId)) {
+    throw new HttpError(400, '外部生成任务编号无效。')
+  }
+
+  await transaction(async (client) => {
+    await lockJob(client, lease)
+    const result = await client.query(`
+      UPDATE manju_domain.generation_jobs SET external_task_id = $4
+      WHERE project_id = $1 AND id = $2 AND lease_token = $3 AND state = 'running'
+        AND lease_expires_at > clock_timestamp()
+        AND (external_task_id IS NULL OR external_task_id = $4)`,
+    [lease.projectId, lease.jobId, lease.leaseToken, externalTaskId])
+    if (!result.rowCount) throw new HttpError(409, '生成任务租约已失效，或外部任务编号已固定。')
+  })
+}
+
+async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | null) {
+  checkJobKey(key)
+  if ((outcome.state !== 'succeeded' && outcome.state !== 'failed')
+    || !Number.isSafeInteger(outcome.actualUnits) || outcome.actualUnits < 0) {
+    throw new HttpError(400, '生成任务的结算结果或实际用量无效。')
+  }
+
+  await transaction(async (client) => {
+    const job = await lockJob(client, key)
+    const expectedState = leaseToken === null ? 'uncertain' : 'running'
+    if (job.state !== expectedState) throw new HttpError(409, '生成任务不在可结算状态。')
+    if (outcome.actualUnits > job.reserved_units) throw new HttpError(409, '实际用量超过任务预留额度。')
+
+    const updated = await client.query(`
+      UPDATE manju_domain.generation_jobs
+      SET state = $3, actual_units = $4, lease_token = NULL, lease_expires_at = NULL
+      WHERE project_id = $1 AND id = $2 AND state = $5
+        AND ($6::uuid IS NULL OR (lease_token = $6 AND lease_expires_at > clock_timestamp()))`,
+    [key.projectId, key.jobId, outcome.state, outcome.actualUnits, expectedState, leaseToken])
+    if (!updated.rowCount) throw new HttpError(409, '生成任务租约已失效。')
+
+    await client.query(`
+      INSERT INTO manju_domain.generation_settlements (project_id, job_id, outcome, actual_units, reserved_units)
+      VALUES ($1, $2, $3, $4, $5)`,
+    [key.projectId, key.jobId, outcome.state, outcome.actualUnits, job.reserved_units])
+
+    const budget = await client.query(`
+      UPDATE manju_domain.generation_budgets
+      SET held_units = held_units - $2::bigint, available_units = available_units + $3::bigint
+      WHERE account_id = $1 AND held_units >= $2::bigint`,
+    [job.requested_by, job.reserved_units, job.reserved_units - outcome.actualUnits])
+    if (!budget.rowCount) throw new Error('Generation reservation accounting is inconsistent.')
+    await recordProjectEvent(client, key.projectId, job.requested_by, {
+      action: 'generation.settled', subjectId: key.jobId, facts: { outcome: outcome.state },
+    })
+  })
+}
+
+// Terminal jobs cannot be settled again, even with an identical outcome.
+export async function finishGenerationJob(lease: JobLease, outcome: JobOutcome): Promise<void> {
+  checkLeaseToken(lease.leaseToken)
+  await settleJob(lease, outcome, lease.leaseToken)
+}
+
+export async function recoverExpiredGenerationJobs(): Promise<number> {
+  return transaction(async (client) => {
+    const recovered = await client.query(`
+      WITH expired AS (
+        SELECT project_id, id FROM manju_domain.generation_jobs
+        WHERE state = 'running' AND lease_expires_at <= now()
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE manju_domain.generation_jobs AS job
+      SET state = 'uncertain', lease_token = NULL, lease_expires_at = NULL
+      FROM expired
+      WHERE job.project_id = expired.project_id AND job.id = expired.id`)
+    return recovered.rowCount ?? 0
+  })
+}
+
+// Only trusted reconciliation code may confirm an uncertain job's final charge.
+export async function resolveUncertainGenerationJob(key: JobKey, outcome: JobOutcome): Promise<void> {
+  await settleJob(key, outcome, null)
+}

@@ -1,0 +1,158 @@
+import { Router } from 'express'
+import type { PoolClient } from 'pg'
+import { z } from 'zod'
+import type { Shot, ShotContinuityReview, ShotManifest, ShotReviewIssue, User } from '../shared/domain.ts'
+import { recordProjectEvent } from './audit.ts'
+import { checkShotContinuity } from './continuity-rules.ts'
+import { transaction } from './db.ts'
+import { HttpError } from './http.ts'
+import { readProjectState } from './model/read-project.ts'
+import type { ProjectState } from './model/read-project.ts'
+
+const uuid = z.uuid().transform((value) => value.toLowerCase())
+const pathScope = z.object({ id: uuid, shotId: uuid })
+const recordIssue = z.strictObject({
+  manifestId: uuid, requestId: uuid,
+  category: z.enum(['identity', 'costume', 'composition', 'continuity', 'prop', 'other']),
+  severity: z.enum(['warning', 'error']),
+  description: z.string().trim().min(1).max(1000).refine((value) => !/[\0\uD800-\uDFFF]/u.test(value)),
+})
+const statusInput = z.strictObject({ status: z.enum(['open', 'resolved']) })
+type Scope = { projectId: string; shotId: string; accountId: string }
+type ReviewContext = { record: ProjectState; shot: Shot }
+type IssueRow = Pick<ShotReviewIssue, 'id' | 'category' | 'severity' | 'description' | 'status'> & {
+  created_at: Date
+  resolved_at: Date | null
+}
+
+function ownedScope(params: unknown, user: User): Scope {
+  const parsed = pathScope.safeParse(params)
+  if (!parsed.success) throw new HttpError(404, '找不到这个镜头。')
+  return { projectId: parsed.data.id, shotId: parsed.data.shotId, accountId: user.id }
+}
+
+async function reviewContext(client: PoolClient, scope: Scope, writing: boolean): Promise<ReviewContext> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM public.projects WHERE id = $1 AND owner_id = $2 FOR ${writing ? 'UPDATE' : 'SHARE'}`,
+    [scope.projectId, scope.accountId],
+  )
+  if (!rowCount) throw new HttpError(404, '找不到这个项目。')
+  const record = await readProjectState(client, scope.projectId)
+  const shot = record.shots.find(({ id }) => id === scope.shotId)
+  if (!shot) throw new HttpError(404, '找不到这个镜头。')
+  if (writing && shot.archivedAt) throw new HttpError(409, '请先恢复此镜头，再记录或处理问题。')
+  return { record, shot }
+}
+
+function scopedManifest(context: ReviewContext, manifestId: string): ShotManifest {
+  const manifest = context.record.manifests.find((entry) => entry.id === manifestId && entry.shot.id === context.shot.id)
+  if (!manifest) throw new HttpError(404, '找不到这个镜头的生产清单。')
+  return manifest
+}
+
+async function buildReview(client: PoolClient, scope: Scope, context: ReviewContext, manifest: ShotManifest): Promise<ShotContinuityReview> {
+  const keys = [scope.projectId, scope.shotId, manifest.id]
+  const { rows } = await client.query<IssueRow>(`
+    SELECT issue.id, issue.category, issue.severity, issue.description, issue.created_at,
+           COALESCE(latest.status, 'open') AS status,
+           CASE WHEN latest.status = 'resolved' THEN latest.changed_at END AS resolved_at
+    FROM manju_domain.shot_review_issues issue
+    LEFT JOIN LATERAL (
+      SELECT status, changed_at FROM manju_domain.shot_review_issue_status event
+      WHERE (event.project_id, event.episode_id, event.shot_id, event.issue_id)
+        = (issue.project_id, issue.episode_id, issue.shot_id, issue.id)
+      ORDER BY revision DESC LIMIT 1
+    ) latest ON true
+    WHERE (issue.project_id, issue.episode_id, issue.shot_id, issue.manifest_id) = ($1, $1, $2, $3)
+    ORDER BY issue.created_at, issue.id
+  `, keys)
+  const approvedAssetKeys = new Set(context.record.assets.flatMap((asset) =>
+    asset.versions.filter(({ approvedAt, approved }) => approvedAt || approved).map(({ id }) => `${asset.id}/${id}`),
+  ))
+  const version = context.record.versions.find(({ id }) => id === manifest.source.scriptVersionId)
+  return {
+    shotId: scope.shotId, manifestId: manifest.id,
+    rules: checkShotContinuity(manifest, version, approvedAssetKeys),
+    issues: rows.map(({ created_at, resolved_at, ...issue }) => ({
+      ...issue, createdAt: created_at.toISOString(),
+      ...(resolved_at ? { resolvedAt: resolved_at.toISOString() } : {}),
+    })),
+  }
+}
+
+export const shotContinuityRouter = Router({ mergeParams: true })
+
+shotContinuityRouter.get('/', async (req, res) => {
+  const scope = ownedScope(req.params, res.locals.user as User)
+  const { manifestId } = z.object({ manifestId: uuid }).parse(req.query)
+  res.json(await transaction(async (client) => {
+    const context = await reviewContext(client, scope, false)
+    return buildReview(client, scope, context, scopedManifest(context, manifestId))
+  }))
+})
+
+shotContinuityRouter.post('/issues', async (req, res) => {
+  const scope = ownedScope(req.params, res.locals.user as User)
+  const input = recordIssue.parse(req.body)
+  res.json(await transaction(async (client) => {
+    const context = await reviewContext(client, scope, true)
+    const manifest = scopedManifest(context, input.manifestId)
+    const keys = [scope.projectId, scope.shotId, input.requestId]
+    const { rows: [prior] } = await client.query<{
+      manifest_id: string; category: string; severity: string; description: string
+    }>(`
+      SELECT manifest_id, category, severity, description FROM manju_domain.shot_review_issues
+      WHERE (project_id, episode_id, shot_id, id) = ($1, $1, $2, $3)
+    `, keys)
+    if (prior) {
+      if (prior.manifest_id !== manifest.id || prior.category !== input.category || prior.severity !== input.severity
+        || prior.description !== input.description) throw new HttpError(409, '此记录编号已用于另一条问题。')
+      return buildReview(client, scope, context, manifest)
+    }
+    await client.query(`
+      INSERT INTO manju_domain.shot_review_issues
+        (project_id, episode_id, shot_id, id, manifest_id, category, severity, description, created_by)
+      VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8)
+    `, [...keys, manifest.id, input.category, input.severity, input.description, scope.accountId])
+    await recordProjectEvent(client, scope.projectId, scope.accountId, {
+      action: 'shot.issue_recorded', subjectId: input.requestId,
+      facts: { shotId: scope.shotId, manifestId: manifest.id, category: input.category, severity: input.severity },
+    })
+    return buildReview(client, scope, context, manifest)
+  }))
+})
+
+shotContinuityRouter.patch('/issues/:issueId', async (req, res) => {
+  const scope = ownedScope(req.params, res.locals.user as User)
+  const id = uuid.safeParse(req.params.issueId)
+  if (!id.success) throw new HttpError(404, '找不到这条问题。')
+  const { status } = statusInput.parse(req.body)
+  res.json(await transaction(async (client) => {
+    const context = await reviewContext(client, scope, true)
+    const keys = [scope.projectId, scope.shotId, id.data]
+    const { rows: [issue] } = await client.query<{ manifest_id: string; status: string; revision: number }>(`
+      SELECT issue.manifest_id, COALESCE(latest.status, 'open') AS status, COALESCE(latest.revision, 0) AS revision
+      FROM manju_domain.shot_review_issues issue
+      LEFT JOIN LATERAL (
+        SELECT status, revision FROM manju_domain.shot_review_issue_status event
+        WHERE (event.project_id, event.episode_id, event.shot_id, event.issue_id)
+          = (issue.project_id, issue.episode_id, issue.shot_id, issue.id)
+        ORDER BY revision DESC LIMIT 1
+      ) latest ON true
+      WHERE (issue.project_id, issue.episode_id, issue.shot_id, issue.id) = ($1, $1, $2, $3)
+    `, keys)
+    if (!issue) throw new HttpError(404, '找不到这条问题。')
+    const manifest = scopedManifest(context, issue.manifest_id)
+    if (issue.status === status) return buildReview(client, scope, context, manifest)
+
+    await client.query(`
+      INSERT INTO manju_domain.shot_review_issue_status (project_id, episode_id, shot_id, issue_id, revision, status, changed_by)
+      VALUES ($1, $1, $2, $3, $4, $5, $6)
+    `, [...keys, issue.revision + 1, status, scope.accountId])
+    await recordProjectEvent(client, scope.projectId, scope.accountId, {
+      action: 'shot.issue_status_changed', subjectId: id.data,
+      facts: { shotId: scope.shotId, manifestId: manifest.id, status },
+    })
+    return buildReview(client, scope, context, manifest)
+  }))
+})
