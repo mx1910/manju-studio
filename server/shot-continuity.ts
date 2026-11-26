@@ -17,10 +17,13 @@ const recordIssue = z.strictObject({
   severity: z.enum(['warning', 'error']),
   description: z.string().trim().min(1).max(1000).refine((value) => !/[\0\uD800-\uDFFF]/u.test(value)),
 })
-const statusInput = z.strictObject({ status: z.enum(['open', 'resolved']) })
+const statusInput = z.strictObject({
+  status: z.enum(['open', 'resolved']),
+  expectedRevision: z.number().int().nonnegative(),
+})
 type Scope = { projectId: string; shotId: string; accountId: string }
 type ReviewContext = { record: ProjectState; shot: Shot }
-type IssueRow = Pick<ShotReviewIssue, 'id' | 'category' | 'severity' | 'description' | 'status'> & {
+type IssueRow = Pick<ShotReviewIssue, 'id' | 'category' | 'severity' | 'description' | 'status' | 'revision'> & {
   created_at: Date
   resolved_at: Date | null
 }
@@ -54,11 +57,11 @@ async function buildReview(client: PoolClient, scope: Scope, context: ReviewCont
   const keys = [scope.projectId, scope.shotId, manifest.id]
   const { rows } = await client.query<IssueRow>(`
     SELECT issue.id, issue.category, issue.severity, issue.description, issue.created_at,
-           COALESCE(latest.status, 'open') AS status,
+           COALESCE(latest.status, 'open') AS status, COALESCE(latest.revision, 0) AS revision,
            CASE WHEN latest.status = 'resolved' THEN latest.changed_at END AS resolved_at
     FROM manju_domain.shot_review_issues issue
     LEFT JOIN LATERAL (
-      SELECT status, changed_at FROM manju_domain.shot_review_issue_status event
+      SELECT status, revision, changed_at FROM manju_domain.shot_review_issue_status event
       WHERE (event.project_id, event.episode_id, event.shot_id, event.issue_id)
         = (issue.project_id, issue.episode_id, issue.shot_id, issue.id)
       ORDER BY revision DESC LIMIT 1
@@ -126,7 +129,7 @@ shotContinuityRouter.patch('/issues/:issueId', async (req, res) => {
   const scope = ownedScope(req.params, res.locals.user as User)
   const id = uuid.safeParse(req.params.issueId)
   if (!id.success) throw new HttpError(404, '找不到这条问题。')
-  const { status } = statusInput.parse(req.body)
+  const { status, expectedRevision } = statusInput.parse(req.body)
   res.json(await transaction(async (client) => {
     const context = await reviewContext(client, scope, true)
     const keys = [scope.projectId, scope.shotId, id.data]
@@ -144,6 +147,7 @@ shotContinuityRouter.patch('/issues/:issueId', async (req, res) => {
     if (!issue) throw new HttpError(404, '找不到这条问题。')
     const manifest = scopedManifest(context, issue.manifest_id)
     if (issue.status === status) return buildReview(client, scope, context, manifest)
+    if (issue.revision !== expectedRevision) throw new HttpError(409, '问题状态已变化，请重新加载复核。')
 
     await client.query(`
       INSERT INTO manju_domain.shot_review_issue_status (project_id, episode_id, shot_id, issue_id, revision, status, changed_by)

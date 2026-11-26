@@ -21,13 +21,14 @@ const review = shallowRef<ShotContinuityReview>()
 const operation = shallowRef<'load' | 'write'>()
 const error = shallowRef('')
 const notice = shallowRef('')
+const reloadNeeded = shallowRef(false)
 const draft = reactive<IssueDraft>({ category: 'continuity', severity: 'warning', description: '' })
 let pendingIssue: SubmittedDraft | undefined
 
 const draftDescription = computed(() => draft.description.trim())
 const validDescription = computed(() => draftDescription.value.length > 0 && draftDescription.value.length <= maxDescription
   && !/[\0\uD800-\uDFFF]/u.test(draftDescription.value))
-const canWrite = computed(() => review.value && !props.archived && !props.busy && !operation.value)
+const canWrite = computed(() => review.value && !props.archived && !props.busy && !operation.value && !reloadNeeded.value)
 const assetNames = computed(() => new Map(props.manifest.assets.map(asset => [asset.id, asset.name])))
 
 function applyReview(updated: ShotContinuityReview) {
@@ -44,6 +45,7 @@ async function loadReview() {
   try {
     const query = new URLSearchParams({ manifestId: props.manifest.id })
     applyReview(await api<ShotContinuityReview>(`${endpoint}?${query}`, { signal: controller.signal }))
+    reloadNeeded.value = false
   } catch (cause) {
     if (!controller.signal.aborted) error.value = cause instanceof ApiError ? cause.message : '暂时无法加载复核，请重试。'
   } finally {
@@ -60,7 +62,10 @@ async function saveIssue(path: string, options: RequestInit): Promise<boolean> {
     applyReview(updated)
     return true
   } catch (cause) {
-    if (!controller.signal.aborted) error.value = cause instanceof ApiError ? cause.message : '暂时无法保存复核问题，请重试。'
+    if (!controller.signal.aborted) {
+      reloadNeeded.value = options.method === 'PATCH' && cause instanceof ApiError && cause.status === 409
+      error.value = cause instanceof ApiError ? cause.message : '暂时无法保存复核问题，请重试。'
+    }
     return false
   } finally {
     operation.value = undefined
@@ -85,7 +90,7 @@ async function addIssue() {
 async function changeIssueStatus(issue: ShotReviewIssue) {
   if (!canWrite.value) return
   const status = issue.status === 'open' ? 'resolved' : 'open'
-  if (await saveIssue(`/${encodeURIComponent(issue.id)}`, json('PATCH', { status }))) {
+  if (await saveIssue(`/${encodeURIComponent(issue.id)}`, json('PATCH', { status, expectedRevision: issue.revision }))) {
     notice.value = status === 'resolved' ? '已标记为解决。' : '已重新打开问题。'
   }
 }
@@ -99,7 +104,7 @@ onBeforeUnmount(() => controller.abort())
     <h3><ClipboardCheck :size="16" aria-hidden="true" /> 镜头连续性复核</h3>
     <p v-if="operation === 'load'" class="review-help" role="status">正在加载复核…</p>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
-    <button v-if="!review && error" type="button" class="button secondary" :disabled="Boolean(operation)" @click="loadReview">
+    <button v-if="reloadNeeded || (!review && error)" type="button" class="button secondary" :disabled="Boolean(operation)" @click="loadReview">
       <RefreshCw :size="15" aria-hidden="true" /> 重新加载复核
     </button>
 

@@ -200,6 +200,7 @@ export interface ShotReviewIssue {
   severity: ShotReviewSeverity
   description: string
   status: 'open' | 'resolved'
+  revision: number
   createdAt: string
   resolvedAt?: string
 }

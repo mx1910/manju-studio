@@ -59,6 +59,7 @@ export function checkShotContinuity(
   const characters = new Set(manifest.assets.filter(({ type }) => type === 'character').map(({ id }) => id))
   const looks = new Map(manifest.assets.filter(({ type }) => type === 'look').map((asset) => [asset.characterId, asset]))
   const assetKeys = new Set(manifest.assets.map(({ id, version }) => `${id}/${version.id}`))
+  const pinnedMedia = new Map(manifest.referenceMedia?.map((media) => [media.mediaId, media]))
   const references = [...manifest.shot.bindings, ...(manifest.projectStyle ? [manifest.projectStyle] : [])]
   for (const { assetId, versionId } of references) {
     if (!assetKeys.has(`${assetId}/${versionId}`)) {
@@ -70,6 +71,22 @@ export function checkShotContinuity(
     const { id: assetId, name, type, constraints, version } = asset
     if (!approvedAssetKeys.has(`${assetId}/${version.id}`)) {
       findings.push({ code: 'asset_version_unapproved', severity: 'error', message: `资产「${name}」的锁定版本缺少审批记录。`, assetId })
+    }
+    if (type === 'look' && (!asset.characterId || !characters.has(asset.characterId))) {
+      findings.push({ code: 'look_character_unbound', severity: 'error', message: `外观「${name}」缺少所属角色的绑定。`, assetId })
+    }
+    if (manifest.schemaVersion === 1) {
+      const assetMedia = new Map(asset.media?.map((media) => [media.id, media]))
+      const viewMediaIds = version.profile?.referenceViews?.map(({ mediaId }) => mediaId) ?? []
+      const requiredMedia = new Set([...(version.mediaIds ?? []), ...viewMediaIds])
+      const incomplete = [...requiredMedia].some((id) => {
+        const assetReference = assetMedia.get(id)
+        const pinnedReference = pinnedMedia.get(id)
+        return !assetReference || !pinnedReference || assetReference.mime !== pinnedReference.mime || assetReference.size !== pinnedReference.size
+      })
+      if (incomplete) {
+        findings.push({ code: 'asset_reference_unpinned', severity: 'error', message: `资产「${name}」的参考图缺少完整的锁定记录。`, assetId })
+      }
     }
     if (type === 'character') {
       const expected = state?.costumes[assetId]
