@@ -27,6 +27,7 @@ import { planScriptShots } from './script-shot-planning.ts'
 import { decideScriptSuggestion, generateScriptSuggestions } from './script-suggestions.ts'
 import { findShotPreview, saveShotPreview } from './shot-preview.ts'
 import { shotContinuityRouter } from './shot-continuity.ts'
+import { shotImagePlanRouter } from './shot-image-plan.ts'
 import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
 import { expandWithDeepSeek, textProvider } from './text-model.ts'
 import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
@@ -257,6 +258,7 @@ function bindingDetails(record: ProjectState, bindings: ShotAssetBinding[]): Sho
 export const projectRouter = Router()
 projectRouter.use('/:id/canvas', directorCanvasRouter)
 projectRouter.use('/:id/shots/:shotId/review', shotContinuityRouter)
+projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
 projectRouter.use('/:id/generation/jobs', generationJobsRouter)
 
 projectRouter.get('/', async (_req, res) => {

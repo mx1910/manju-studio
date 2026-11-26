@@ -20,6 +20,10 @@ function contentOf({ id: _id, hash: _hash, createdAt: _createdAt, ...content }: 
   return content
 }
 
+export function verifyShotManifestHash(manifest: ShotManifest, expectedHash: string): boolean {
+  return manifest.hash === expectedHash && createHash('sha256').update(canonicalJson(contentOf(manifest))).digest('hex') === expectedHash
+}
+
 async function referenceMedia(client: PoolClient, baseline: Baseline): Promise<Reference[]> {
   const ids = [...new Set(baseline.assets.flatMap((asset) => asset.media?.map(({ id }) => id) ?? []))]
   if (!ids.length) return []

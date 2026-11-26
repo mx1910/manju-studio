@@ -4,6 +4,7 @@ import { ClipboardList, LockKeyhole } from '@lucide/vue'
 import type { ManifestCompileInput, ShotManifest } from '../../../shared/domain.js'
 import DirectorBindingConstraints from './DirectorBindingConstraints.vue'
 import DirectorContinuityReview from './DirectorContinuityReview.vue'
+import DirectorImagePlan from './DirectorImagePlan.vue'
 
 const props = defineProps<{
   manifests: ShotManifest[]
@@ -153,6 +154,7 @@ function compile() {
           <code>{{ manifest.hash }}</code>
         </div>
         <DirectorContinuityReview :key="manifest.id" :manifest="manifest" :archived="archived" :busy="busy" />
+        <DirectorImagePlan v-if="manifest.generation?.kind === 'image' && !archived" :key="`image-${manifest.id}`" :manifest="manifest" :busy="busy" />
       </template>
       <div v-else class="manifest-empty">
         <ClipboardList :size="22" aria-hidden="true" />

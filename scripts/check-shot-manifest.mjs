@@ -198,6 +198,17 @@ try {
   assert.deepEqual(first.assets.map(({ id }) => id).sort(), [character.id, prop.id, style.id].sort())
   verifyGeneration(first, shot, 'image', undefined, [prop.id, style.id], [character.id])
   assert.deepEqual((await compile()).manifests, [first])
+  const firstPlanPath = shotPath + '/image-plan?manifestId=' + first.id
+  const planResponse = await request(firstPlanPath, owner)
+  assert.equal(planResponse.status, 200)
+  assert.match(planResponse.headers.get('Cache-Control') ?? '', /\bno-store\b/u)
+  const { models, ...imagePlan } = await planResponse.json()
+  assert(Array.isArray(models))
+  assert.deepEqual(imagePlan, { manifestId: first.id, manifestHash: first.hash, aspect: '16:9', referenceCount: 1 })
+  await json(firstPlanPath, 404, outsider)
+  await json(firstPlanPath, 401, undefined)
+  await json(path + '/shots/' + randomUUID() + '/image-plan?manifestId=' + first.id, 404, owner)
+  await json(shotPath + '/image-plan?manifestId=' + randomUUID(), 404, owner)
 
   await confirm({ position: 'right', detail: '转到车厢侧' })
   const secondProject = await compile()
@@ -220,6 +231,7 @@ try {
   assert.deepEqual(video.stateSnapshot, second.stateSnapshot)
   assert.deepEqual(video.referenceMedia, [referenceMedia])
   verifyGeneration(video, shot, 'video', videoInput.seed, [prop.id, style.id], [character.id])
+  await json(shotPath + '/image-plan?manifestId=' + video.id, 422, owner)
   assert.deepEqual((await compile(videoInput)).manifests, [first, second, video])
 
   await json(shotPath, 200, owner, { ...shotInput, composition: '灯光移到侧后方' }, 'PATCH')

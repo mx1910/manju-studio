@@ -184,6 +184,22 @@ export interface ShotManifest {
 
 export interface ManifestCompileInput { kind?: 'image' | 'video'; seed?: number }
 
+export interface ShotImagePlan {
+  manifestId: string
+  manifestHash: string
+  aspect: Shot['aspect']
+  seed?: number
+  referenceCount: number
+  models: Array<{
+    providerId: string
+    providerName: string
+    modelId: string
+    modelName: string
+    incompatibilities: string[]
+    estimatedUnits: number | null
+  }>
+}
+
 export type ShotReviewSeverity = 'warning' | 'error'
 export type ShotReviewCategory = 'identity' | 'costume' | 'composition' | 'continuity' | 'prop' | 'other'
 
