@@ -212,9 +212,16 @@ try {
   const planResponse = await request(firstPlanPath, owner)
   assert.equal(planResponse.status, 200)
   assert.match(planResponse.headers.get('Cache-Control') ?? '', /\bno-store\b/u)
-  const { models, ...imagePlan } = await planResponse.json()
+  const { models, references, ...imagePlan } = await planResponse.json()
   assert(Array.isArray(models))
   assert.deepEqual(imagePlan, { manifestId: first.id, manifestHash: first.hash, aspect: '16:9', referenceCount: 1 })
+  assert.deepEqual(references, [{
+    ...referenceMedia,
+    filename: media.filename,
+    uses: [character, prop, style].map(asset => ({
+      assetId: asset.id, assetVersionId: asset.versions[0].id, assetName: asset.name, assetType: asset.type,
+    })),
+  }])
   await json(firstPlanPath, 404, outsider)
   await json(firstPlanPath, 401, undefined)
   await json(path + '/shots/' + randomUUID() + '/image-plan?manifestId=' + first.id, 404, owner)
@@ -274,6 +281,7 @@ try {
   assert.equal(videoPlan.manifestHash, video.hash)
   assert.equal(videoPlan.durationSeconds, shot.seconds)
   assert.equal(videoPlan.seed, videoInput.seed)
+  assert.deepEqual(videoPlan.references, references)
   await json(videoPlanPath + '?manifestId=' + video.id, 404, outsider)
   const videoModel = videoPlan.models.find(model => model.providerId === 'local' && model.modelId === 'video-placeholder')
   if (videoModel) {

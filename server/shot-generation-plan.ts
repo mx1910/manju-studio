@@ -5,6 +5,7 @@ import type { ShotImagePlan, ShotManifest, ShotVideoPlan, User } from '../shared
 import { maxGenerationUnits } from '../shared/domain.ts'
 import { pool } from './db.ts'
 import { submitConfirmedGenerationJob } from './generation-jobs.ts'
+import { readGenerationReferences } from './generation-references.ts'
 import { HttpError } from './http.ts'
 import { imageModelOptions } from './image-provider.ts'
 import { isLocalVideoAvailable, localVideoModelId, localVideoProviderId, maxLocalVideoSeconds } from './local-video-provider.ts'
@@ -60,8 +61,9 @@ async function readGenerationPlan(
   }
 
   const { aspect, seed, durationSeconds } = snapshot.generation.parameters
-  const common = { manifestId, manifestHash: entry.sha256, aspect, seed, referenceCount: snapshot.referenceMedia.length }
-  if (kind === 'image') return { ...common, models: imageModelOptions({ aspect, seed, references: snapshot.referenceMedia }) }
+  const references = await readGenerationReferences(database, snapshot, snapshot.referenceMedia)
+  const common = { manifestId, manifestHash: entry.sha256, aspect, seed, referenceCount: references.length, references }
+  if (kind === 'image') return { ...common, models: imageModelOptions({ aspect, seed, references }) }
 
   const supportedDuration = Number.isSafeInteger(durationSeconds) && durationSeconds >= 1 && durationSeconds <= maxLocalVideoSeconds
   return {

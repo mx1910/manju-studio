@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { Image as ImageIcon, Video as VideoIcon } from '@lucide/vue'
-import type { GenerationJob, ShotImagePlan, ShotManifest, ShotVideoPlan } from '../../../shared/domain.js'
+import type { AssetReferenceView, AssetType, GenerationJob, ShotImagePlan, ShotManifest, ShotVideoPlan } from '../../../shared/domain.js'
 import { ApiError, api, json } from '../../api'
 
 const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind']; busy: boolean; archived: boolean }>()
@@ -51,6 +51,13 @@ const resultLabel = computed(() => {
   if (!latestResult.value?.localPlaceholder) return `镜头生成${outputLabel}`
   return kind === 'image' ? '本地占位图' : '本地占位视频'
 })
+const assetTypeLabels: Record<AssetType, string> = {
+  character: '角色', look: '外观', location: '场景', prop: '道具', style: '画风',
+}
+const viewLabels: Record<AssetReferenceView['view'], string> = {
+  front: '正面', side: '侧面', 'three-quarter': '四分之三侧面', back: '背面',
+  overview: '全景', detail: '细节', other: '其他',
+}
 const maxPolls = 60
 let pollTimer: number | undefined
 let remainingPolls = 0
@@ -247,6 +254,21 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
       <p>
         画幅 {{ plan.aspect }} · 锁定参考图 {{ plan.referenceCount }} 张<span v-if="'durationSeconds' in plan"> · 时长 {{ plan.durationSeconds }} 秒</span><span v-if="plan.seed !== undefined"> · 种子 {{ plan.seed }}</span>
       </p>
+      <details v-if="plan.references?.length" class="reference-details">
+        <summary>查看参考图用途</summary>
+        <ol class="reference-files">
+          <li v-for="reference in plan.references" :key="reference.mediaId">
+            <a :href="`/api${projectPath}/media/${encodeURIComponent(reference.mediaId)}`" target="_blank" rel="noopener noreferrer">
+              {{ reference.filename || '参考图' }}
+            </a>
+            <ul class="reference-uses">
+              <li v-for="use in reference.uses" :key="`${use.assetId}/${use.assetVersionId}/${use.view ?? ''}`">
+                {{ assetTypeLabels[use.assetType] }} · {{ use.assetName }}<span v-if="use.view"> · {{ viewLabels[use.view] }}</span>
+              </li>
+            </ul>
+          </li>
+        </ol>
+      </details>
       <p v-if="!plan.models.length">{{ outputLabel }}生成服务待配置。</p>
       <ul v-else class="model-options">
         <li v-for="model in plan.models" :key="`${model.providerId}/${model.modelId}`">
@@ -295,6 +317,10 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
 .generation-plan .button { justify-self: start; }
 .plan-result { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .plan-result p, .model-options { margin: 0; }
+.reference-details { min-width: 0; overflow-wrap: anywhere; }
+.reference-details summary { cursor: pointer; }
+.reference-files { display: grid; gap: 5px; margin: 4px 0 0; padding-inline-start: 20px; }
+.reference-uses { list-style: none; margin: 0; padding: 0; }
 .model-options { list-style: none; padding: 0; }
 .model-options > li { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .confirm-generation { display: flex; margin-top: 7px; }

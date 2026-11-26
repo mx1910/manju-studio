@@ -204,12 +204,28 @@ export interface GenerationJob {
   videoResult?: { mediaId: string; localPlaceholder?: true }
 }
 
+export interface ShotGenerationReference {
+  mediaId: string
+  filename: string
+  sha256: string
+  mime: ProjectMedia['mime']
+  size: number
+  uses: Array<{
+    assetId: string
+    assetVersionId: string
+    assetName: string
+    assetType: AssetType
+    view?: AssetReferenceView['view']
+  }>
+}
+
 export interface ShotImagePlan {
   manifestId: string
   manifestHash: string
   aspect: Shot['aspect']
   seed?: number
   referenceCount: number
+  references: ShotGenerationReference[]
   models: Array<{
     providerId: string
     providerName: string

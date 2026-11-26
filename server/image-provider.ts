@@ -1,8 +1,8 @@
-import type { ProjectMedia, ShotImagePlan, ShotManifest } from '../shared/domain.ts'
+import type { ProjectMedia, ShotGenerationReference, ShotImagePlan, ShotManifest } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
 import { localImageProvider } from './local-image-provider.ts'
 
-type Reference = NonNullable<ShotManifest['referenceMedia']>[number]
+type Reference = ShotGenerationReference
 type Requirements = Pick<ShotImagePlan, 'aspect' | 'seed'> & { references: readonly Reference[] }
 
 interface ImageModel {
