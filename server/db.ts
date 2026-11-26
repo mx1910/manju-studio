@@ -130,5 +130,12 @@ export async function migrate() {
       const approvals = await readFile(new URL('./model/image-job-approvals.sql', import.meta.url), 'utf8')
       await client.query(approvals)
     })
+    await applyMigration(client, '025-generation-job-approvals', async () => {
+      await client.query('ALTER TABLE manju_domain.image_job_approvals RENAME TO generation_job_approvals')
+    })
+    await applyMigration(client, '026-generated-video-files', async () => {
+      const videos = await readFile(new URL('./model/generated-video-files.sql', import.meta.url), 'utf8')
+      await client.query(videos)
+    })
   })
 }

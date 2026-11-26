@@ -55,15 +55,15 @@ async function lockJob(client: PoolClient, { projectId, jobId }: JobKey): Promis
   return job
 }
 
-async function claimJob(leaseMs: number, localImage?: { providerId: string; modelId: string }): Promise<ClaimedJob | null> {
+async function claimJob(leaseMs: number, local?: { kind: ClaimedJob['kind']; providerId: string; modelId: string }): Promise<ClaimedJob | null> {
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new HttpError(400, '生成任务租约时长无效。')
   return transaction(async (client) => {
     const { rows: [job] } = await client.query<ClaimedJob>(`
       WITH next_job AS (
         SELECT job.project_id, job.id FROM manju_domain.generation_jobs job
         WHERE (job.state = 'queued' OR ($3::text IS NOT NULL AND job.state = 'running' AND job.lease_expires_at <= clock_timestamp()))
-          AND ($3::text IS NULL OR (job.kind = 'image' AND EXISTS (
-            SELECT 1 FROM manju_domain.image_job_approvals approval
+          AND ($3::text IS NULL OR (job.kind = $5 AND EXISTS (
+            SELECT 1 FROM manju_domain.generation_job_approvals approval
             WHERE approval.project_id = job.project_id AND approval.job_id = job.id
               AND approval.provider_id = $3 AND approval.model_id = $4
           )))
@@ -78,7 +78,7 @@ async function claimJob(leaseMs: number, localImage?: { providerId: string; mode
       RETURNING job.project_id AS "projectId", job.id AS "jobId", job.lease_token AS "leaseToken",
                 job.episode_id AS "episodeId", job.shot_id AS "shotId", job.manifest_id AS "manifestId", job.kind,
                 job.external_task_id AS "externalTaskId"`,
-    [randomUUID(), leaseMs, localImage?.providerId ?? null, localImage?.modelId ?? null])
+    [randomUUID(), leaseMs, local?.providerId ?? null, local?.modelId ?? null, local?.kind ?? null])
     return job ?? null
   })
 }
@@ -87,8 +87,8 @@ export function claimGenerationJob(leaseMs = 30_000): Promise<ClaimedJob | null>
   return claimJob(leaseMs)
 }
 
-export function claimLocalImageJob(providerId: string, modelId: string, leaseMs = 30_000): Promise<ClaimedJob | null> {
-  return claimJob(leaseMs, { providerId, modelId })
+export function claimLocalGenerationJob(kind: ClaimedJob['kind'], providerId: string, modelId: string, leaseMs = 30_000): Promise<ClaimedJob | null> {
+  return claimJob(leaseMs, { kind, providerId, modelId })
 }
 
 export async function recordGenerationSubmission(lease: JobLease, externalTaskId: string): Promise<void> {

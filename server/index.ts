@@ -4,7 +4,7 @@ import express from 'express'
 import { authRouter, requireUser } from './auth.ts'
 import { migrate, pool } from './db.ts'
 import { handleError, sameOrigin } from './http.ts'
-import { startLocalImageJobs } from './local-image-jobs.ts'
+import { startLocalGenerationJobs } from './local-generation-jobs.ts'
 import { enqueueExistingImages } from './media.ts'
 import { mediaStorage } from './media-storage.ts'
 import { startMediaTransfers } from './media-transfer.ts'
@@ -50,7 +50,7 @@ if (development) {
 await migrate()
 await enqueueExistingImages()
 const stopTransfers = mediaStorage ? startMediaTransfers(mediaStorage) : null
-const stopLocalImages = startLocalImageJobs()
+const stopLocalGeneration = startLocalGenerationJobs()
 const server = app.listen(port, host, () => console.log(`片场工作台已启动 http://${host}:${port}`))
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -58,7 +58,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (stopping) return
     stopping = true
     server.close(async () => {
-      await Promise.all([stopLocalImages(), stopTransfers?.()])
+      await Promise.all([stopLocalGeneration(), stopTransfers?.()])
       mediaStorage?.close()
       await pool.end()
     })

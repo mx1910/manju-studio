@@ -42,6 +42,16 @@ async function json(path, status, session, body, method) {
   return response.json()
 }
 
+async function waitForJob(path, session, job) {
+  const deadline = Date.now() + 45_000
+  let current = job
+  while (['queued', 'running'].includes(current.state) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    current = await json(path + '/generation/jobs/' + job.id, 200, session)
+  }
+  return current
+}
+
 async function register(displayName) {
   const response = await request('/auth/register', undefined, {
     email: 'shot-manifest-check-' + randomUUID() + '@example.com', password: randomUUID(), displayName,
@@ -225,13 +235,7 @@ try {
   assert.equal(localModel?.estimatedUnits, 0)
   const localConfirmation = { ...confirmation, providerId: localModel.providerId, modelId: localModel.modelId, requestId: randomUUID() }
   const submitted = await json(confirmationPath, 200, owner, localConfirmation)
-  const jobPath = path + '/generation/jobs/' + submitted.id
-  const deadline = Date.now() + 15_000
-  let generated = submitted
-  while (['queued', 'running'].includes(generated.state) && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 250))
-    generated = await json(jobPath, 200, owner)
-  }
+  const generated = await waitForJob(path, owner, submitted)
   assert.equal(generated.state, 'succeeded')
   assert.equal(generated.actualUnits, 0)
   assert.equal(generated.imageResult?.localPlaceholder, true)
@@ -265,6 +269,37 @@ try {
   assert.deepEqual(video.referenceMedia, [referenceMedia])
   verifyGeneration(video, shot, 'video', videoInput.seed, [prop.id, style.id], [character.id])
   await json(shotPath + '/image-plan?manifestId=' + video.id, 422, owner)
+  const videoPlanPath = shotPath + '/video-plan'
+  const videoPlan = await json(videoPlanPath + '?manifestId=' + video.id, 200, owner)
+  assert.equal(videoPlan.manifestHash, video.hash)
+  assert.equal(videoPlan.durationSeconds, shot.seconds)
+  assert.equal(videoPlan.seed, videoInput.seed)
+  await json(videoPlanPath + '?manifestId=' + video.id, 404, outsider)
+  const videoModel = videoPlan.models.find(model => model.providerId === 'local' && model.modelId === 'video-placeholder')
+  if (videoModel) {
+    const videoConfirmation = {
+      manifestId: video.id, manifestHash: video.hash, providerId: videoModel.providerId, modelId: videoModel.modelId,
+      expectedUnits: 0, requestId: randomUUID(),
+    }
+    await json(videoPlanPath + '/confirm', 404, outsider, videoConfirmation)
+    const queued = await json(videoPlanPath + '/confirm', 200, owner, videoConfirmation)
+    const finished = await waitForJob(path, owner, queued)
+    assert.equal(finished.state, 'succeeded')
+    assert.equal(finished.actualUnits, 0)
+    assert.equal(finished.videoResult?.localPlaceholder, true)
+    assert.equal(finished.imageResult, undefined)
+    const videoOutputPath = path + '/videos/' + finished.videoResult.mediaId
+    await request(videoOutputPath, outsider).then(response => assert.equal(response.status, 404))
+    const head = await request(videoOutputPath, owner, undefined, 'HEAD')
+    assert.equal(head.status, 200)
+    assert.match(head.headers.get('Content-Type'), /^video\/mp4\b/u)
+    const firstBox = await fetch(new URL('/api' + videoOutputPath, origin), {
+      headers: { Cookie: owner, Range: 'bytes=0-15' }, signal: AbortSignal.timeout(15_000),
+    })
+    assert.equal(firstBox.status, 206)
+    assert.equal(firstBox.headers.get('Content-Range'), 'bytes 0-15/' + head.headers.get('Content-Length'))
+    assert.equal(Buffer.from(await firstBox.arrayBuffer()).subarray(4, 8).toString(), 'ftyp')
+  }
   assert.deepEqual((await compile(videoInput)).manifests, [first, second, video])
 
   await json(shotPath, 200, owner, { ...shotInput, composition: '灯光移到侧后方' }, 'PATCH')

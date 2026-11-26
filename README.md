@@ -77,4 +77,6 @@ node .\scripts\check-three-shots.mjs http://127.0.0.1:5173
 
 当前交付覆盖本机账号、项目、剧本、私有参考图、资产版本、分镜、剧情快照、生产清单和导演画布。导演工作室可切换到「专业画布」，整理镜头、便签、资产节点和连线。画布布局按正式剧本版本保存，打开镜头后可在简易导演台编辑同一记录。
 
-自动排列移植自 Toonflow v2.0.11，使用该版本的 Vue Flow 和 Dagre 依赖。生产构建随附第三方许可文件。图片和视频模型、正式候选流程、会员方案和公网发布属于后续阶段。[Toonflow 排列源码](https://github.com/HBAI-Ltd/Toonflow-app/blob/0f6ecd9675e199f763c38fa6f2d638f5c40ef278/apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts) · [Toonflow MIT 许可证](public/licenses/Toonflow-MIT.txt)
+自动排列移植自 Toonflow v2.0.11，使用该版本的 Vue Flow 和 Dagre 依赖。生产构建随附第三方许可文件。[Toonflow 排列源码](https://github.com/HBAI-Ltd/Toonflow-app/blob/0f6ecd9675e199f763c38fa6f2d638f5c40ef278/apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts) · [Toonflow MIT 许可证](public/licenses/Toonflow-MIT.txt)
+
+导演台支持确认本地占位图或演示短片任务、查看进度及播放或打开结果。这两种本地生成选项用量为零。演示短片需要支持 H.264 编码的 FFmpeg，可用 PATH 或 `MANJU_FFMPEG_PATH` 提供。真实模型接入、正式候选审核、会员方案和公网发布属于后续阶段。

@@ -198,6 +198,7 @@ export interface GenerationJob {
   actualUnits: number | null
   createdAt: string
   imageResult?: { mediaId: string; localPlaceholder?: true }
+  videoResult?: { mediaId: string; localPlaceholder?: true }
 }
 
 export interface ShotImagePlan {
@@ -214,6 +215,10 @@ export interface ShotImagePlan {
     incompatibilities: string[]
     estimatedUnits: number | null
   }>
+}
+
+export interface ShotVideoPlan extends ShotImagePlan {
+  durationSeconds: number
 }
 
 export type ShotReviewSeverity = 'warning' | 'error'

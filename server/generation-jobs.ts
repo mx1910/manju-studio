@@ -27,7 +27,7 @@ const listQuery = z.strictObject({
 })
 
 type Submission = z.input<typeof submissionSchema>
-type ImageApproval = {
+type GenerationApproval = {
   providerId: string
   modelId: string
   manifestHash: string
@@ -45,7 +45,7 @@ type JobRow = {
   reserved_units: number
   actual_units: number | null
   created_at: Date
-  image_result?: GenerationJob['imageResult'] | null
+  media_result?: GenerationJob['imageResult'] | null
 }
 
 const jobColumns = 'id, project_id, episode_id, shot_id, manifest_id, requested_by, kind, state, reserved_units, actual_units, created_at'
@@ -54,13 +54,13 @@ const jobWithResult = `
     SELECT jsonb_build_object('mediaId', candidate.media_id)
       || CASE WHEN approval.provider_id = 'local' THEN '{"localPlaceholder": true}'::jsonb ELSE '{}'::jsonb END
     FROM manju_domain.shot_candidates candidate
-    LEFT JOIN manju_domain.image_job_approvals approval
+    LEFT JOIN manju_domain.generation_job_approvals approval
       ON (approval.project_id, approval.job_id) = (candidate.project_id, candidate.job_id)
     WHERE (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.job_id)
           = (job.project_id, job.episode_id, job.shot_id, job.id)
-      AND candidate.kind = 'image'
+      AND candidate.kind = job.kind
     ORDER BY candidate.id LIMIT 1
-  ) AS image_result`
+  ) AS media_result`
 
 function view(row: JobRow): GenerationJob {
   return {
@@ -74,7 +74,7 @@ function view(row: JobRow): GenerationJob {
     reservedUnits: row.reserved_units,
     actualUnits: row.actual_units,
     createdAt: row.created_at.toISOString(),
-    ...(row.image_result ? { imageResult: row.image_result } : {}),
+    ...(row.media_result ? row.kind === 'image' ? { imageResult: row.media_result } : { videoResult: row.media_result } : {}),
   }
 }
 
@@ -83,7 +83,7 @@ async function requireOwner(client: PoolClient, projectId: string, userId: strin
   if (!project.rowCount) throw new HttpError(404, '找不到这个项目。')
 }
 
-async function enqueueGenerationJob(submission: Submission, approval?: ImageApproval): Promise<GenerationJob> {
+async function enqueueGenerationJob(submission: Submission, approval?: GenerationApproval): Promise<GenerationJob> {
   const parsed = submissionSchema.safeParse(submission)
   if (!parsed.success) throw new HttpError(400, '生成任务参数无效。')
   const input = parsed.data
@@ -98,7 +98,7 @@ async function enqueueGenerationJob(submission: Submission, approval?: ImageAppr
     )
     if (existing) {
       const { rows: [approved] } = await client.query<{ provider_id: string; model_id: string; manifest_sha256: string }>(
-        `SELECT provider_id, model_id, manifest_sha256 FROM manju_domain.image_job_approvals WHERE project_id = $1 AND job_id = $2`,
+        `SELECT provider_id, model_id, manifest_sha256 FROM manju_domain.generation_job_approvals WHERE project_id = $1 AND job_id = $2`,
         [input.projectId, existing.id],
       )
       if (existing.requested_by !== input.userId || existing.episode_id !== input.episodeId || existing.shot_id !== input.shotId
@@ -149,7 +149,7 @@ async function enqueueGenerationJob(submission: Submission, approval?: ImageAppr
     )
     if (approval) {
       await client.query(
-        `INSERT INTO manju_domain.image_job_approvals (project_id, job_id, provider_id, model_id, manifest_sha256)
+        `INSERT INTO manju_domain.generation_job_approvals (project_id, job_id, provider_id, model_id, manifest_sha256)
          VALUES ($1, $2, $3, $4, $5)`,
         [input.projectId, job.id, approval.providerId, approval.modelId, approval.manifestHash],
       )
@@ -166,8 +166,8 @@ export function submitGenerationJob(submission: Submission): Promise<GenerationJ
   return enqueueGenerationJob(submission)
 }
 
-export function submitConfirmedImageJob(submission: Omit<Submission, 'kind'>, approval: ImageApproval): Promise<GenerationJob> {
-  return enqueueGenerationJob({ ...submission, kind: 'image' }, approval)
+export function submitConfirmedGenerationJob(submission: Submission, approval: GenerationApproval): Promise<GenerationJob> {
+  return enqueueGenerationJob(submission, approval)
 }
 
 export const generationJobsRouter = Router({ mergeParams: true })

@@ -12,6 +12,7 @@ import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
 import { pool, transaction } from './db.ts'
 import { directorCanvasRouter } from './director-canvas.ts'
 import { generationJobsRouter } from './generation-jobs.ts'
+import { generatedVideoRouter } from './generated-video.ts'
 import { HttpError } from './http.ts'
 import { findImage, MAX_ASSET_REFERENCES, MAX_MEDIA_SIZE, prepareImage, referenceImages, saveImage } from './media.ts'
 import { projectSummary, provisionProject } from './model/project-store.ts'
@@ -27,7 +28,7 @@ import { planScriptShots } from './script-shot-planning.ts'
 import { decideScriptSuggestion, generateScriptSuggestions } from './script-suggestions.ts'
 import { findShotPreview, saveShotPreview } from './shot-preview.ts'
 import { shotContinuityRouter } from './shot-continuity.ts'
-import { shotImagePlanRouter } from './shot-image-plan.ts'
+import { shotImagePlanRouter, shotVideoPlanRouter } from './shot-generation-plan.ts'
 import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
 import { expandWithDeepSeek, textProvider } from './text-model.ts'
 import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
@@ -259,6 +260,8 @@ export const projectRouter = Router()
 projectRouter.use('/:id/canvas', directorCanvasRouter)
 projectRouter.use('/:id/shots/:shotId/review', shotContinuityRouter)
 projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
+projectRouter.use('/:id/shots/:shotId/video-plan', shotVideoPlanRouter)
+projectRouter.use('/:id/videos', generatedVideoRouter)
 projectRouter.use('/:id/generation/jobs', generationJobsRouter)
 
 projectRouter.get('/', async (_req, res) => {

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
-import { Image as ImageIcon } from '@lucide/vue'
-import type { GenerationJob, ShotImagePlan, ShotManifest } from '../../../shared/domain.js'
+import { Image as ImageIcon, Video as VideoIcon } from '@lucide/vue'
+import type { GenerationJob, ShotImagePlan, ShotManifest, ShotVideoPlan } from '../../../shared/domain.js'
 import { ApiError, api, json } from '../../api'
 
-const props = defineProps<{ manifest: ShotManifest; busy: boolean; archived: boolean }>()
-const plan = shallowRef<ShotImagePlan>()
+const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind']; busy: boolean; archived: boolean }>()
+const plan = shallowRef<ShotImagePlan | ShotVideoPlan>()
 const checking = shallowRef(false)
 const submitting = shallowRef(false)
 const submittedSinceCheck = shallowRef(false)
@@ -13,8 +13,11 @@ const error = shallowRef('')
 const request = new AbortController()
 const requestIds = new Map<string, string>()
 const { id, hash, projectId, episodeId, shot } = props.manifest
+const { kind } = props
+const outputLabel = kind === 'image' ? '图片' : '视频'
+const outputIcon = kind === 'image' ? ImageIcon : VideoIcon
 const projectPath = `/projects/${encodeURIComponent(projectId)}`
-const path = `${projectPath}/shots/${encodeURIComponent(shot.id)}/image-plan`
+const path = `${projectPath}/shots/${encodeURIComponent(shot.id)}/${kind}-plan`
 const jobsPath = `${projectPath}/generation/jobs`
 const latestJob = shallowRef<GenerationJob>()
 const loadingJob = shallowRef(false)
@@ -27,11 +30,16 @@ const jobStates: Record<GenerationJob['state'], string> = {
   uncertain: '等待核对',
   cancelled: '已取消',
 }
-const imageUrl = computed(() => {
-  const mediaId = latestJob.value?.imageResult?.mediaId
-  return mediaId && `/api${projectPath}/media/${encodeURIComponent(mediaId)}`
+const latestResult = computed(() => kind === 'image' ? latestJob.value?.imageResult : latestJob.value?.videoResult)
+const resultUrl = computed(() => {
+  const mediaId = latestResult.value?.mediaId
+  const resource = kind === 'image' ? 'media' : 'videos'
+  return mediaId && `/api${projectPath}/${resource}/${encodeURIComponent(mediaId)}`
 })
-const imageLabel = computed(() => latestJob.value?.imageResult?.localPlaceholder ? '本地占位图' : '镜头生成图片')
+const resultLabel = computed(() => {
+  if (!latestResult.value?.localPlaceholder) return `镜头生成${outputLabel}`
+  return kind === 'image' ? '本地占位图' : '本地占位视频'
+})
 const maxPolls = 60
 let pollTimer: number | undefined
 let remainingPolls = 0
@@ -44,7 +52,7 @@ onBeforeUnmount(() => {
 })
 
 function belongsToManifest(job: GenerationJob) {
-  return job.projectId === projectId && job.shotId === shot.id && job.manifestId === id && job.kind === 'image'
+  return job.projectId === projectId && job.shotId === shot.id && job.manifestId === id && job.kind === kind
     && (!episodeId || job.episodeId === episodeId)
 }
 
@@ -85,7 +93,7 @@ async function pollJob() {
   } catch (cause) {
     if (version !== jobRequestVersion || request.signal.aborted) return
     if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) remainingPolls = 0
-    jobError.value = '暂时无法更新图片任务状态。'
+    jobError.value = `暂时无法更新${outputLabel}任务状态。`
   } finally {
     if (version === jobRequestVersion) scheduleJobPoll()
   }
@@ -96,7 +104,7 @@ async function loadLatestJob() {
   loadingJob.value = true
   clearTimeout(pollTimer)
   const version = ++jobRequestVersion
-  const query = new URLSearchParams({ shotId: shot.id, manifestId: id, kind: 'image' })
+  const query = new URLSearchParams({ shotId: shot.id, manifestId: id, kind })
   try {
     const jobs = await readJob<GenerationJob[]>(`${jobsPath}?${query}`)
     if (version !== jobRequestVersion || request.signal.aborted) return
@@ -104,7 +112,7 @@ async function loadLatestJob() {
     jobError.value = ''
     remainingPolls = maxPolls
   } catch {
-    if (version === jobRequestVersion && !request.signal.aborted) jobError.value = '暂时无法读取图片任务。'
+    if (version === jobRequestVersion && !request.signal.aborted) jobError.value = `暂时无法读取${outputLabel}任务。`
   } finally {
     loadingJob.value = false
     if (version === jobRequestVersion) scheduleJobPoll()
@@ -131,11 +139,11 @@ async function checkPlan() {
   submittedSinceCheck.value = false
   const query = new URLSearchParams({ manifestId: id })
   try {
-    const result = await api<ShotImagePlan>(`${path}?${query}`, { signal: request.signal })
+    const result = await api<ShotImagePlan | ShotVideoPlan>(`${path}?${query}`, { signal: request.signal })
     if (result.manifestId !== id || result.manifestHash !== hash) throw new ApiError(409, '清单已变化，请重新选择后检查。')
     plan.value = result
   } catch (cause) {
-    if (!request.signal.aborted) error.value = cause instanceof ApiError ? cause.message : '暂时无法检查图片生成条件。'
+    if (!request.signal.aborted) error.value = cause instanceof ApiError ? cause.message : `暂时无法检查${outputLabel}生成条件。`
   } finally {
     checking.value = false
   }
@@ -146,7 +154,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
   if (props.archived || props.busy || checking.value || submitting.value || submittedSinceCheck.value || !plan.value
     || model.incompatibilities.length || expectedUnits === null) return
   const { providerId, modelId } = model
-  const key = `manju:image-confirmation:${JSON.stringify([projectId, id, providerId, modelId, expectedUnits])}`
+  const key = `manju:${kind}-confirmation:${JSON.stringify([projectId, id, providerId, modelId, expectedUnits])}`
   const requestId = pendingRequestId(key)
   submitting.value = true
   error.value = ''
@@ -175,21 +183,25 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
 </script>
 
 <template>
-  <section v-if="!archived || latestJob || jobError" class="image-plan" aria-label="图片生成" :aria-busy="checking || submitting">
+  <section v-if="!archived || latestJob || jobError" class="generation-plan"
+    :aria-label="`${outputLabel}生成`" :aria-busy="checking || submitting">
     <button v-if="!archived" type="button" class="button secondary" :disabled="busy || checking || submitting" @click="checkPlan">
-      <ImageIcon :size="15" aria-hidden="true" /> {{ checking ? '正在检查…' : '检查图片生成条件' }}
+      <component :is="outputIcon" :size="15" aria-hidden="true" />
+      {{ checking ? '正在检查…' : `检查${outputLabel}生成条件` }}
     </button>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <div v-if="plan && !archived" class="plan-result" aria-live="polite">
-      <p>画幅 {{ plan.aspect }} · 锁定参考图 {{ plan.referenceCount }} 张<span v-if="plan.seed !== undefined"> · 种子 {{ plan.seed }}</span></p>
-      <p v-if="!plan.models.length">图片生成服务待配置。</p>
+      <p>
+        画幅 {{ plan.aspect }} · 锁定参考图 {{ plan.referenceCount }} 张<span v-if="'durationSeconds' in plan"> · 时长 {{ plan.durationSeconds }} 秒</span><span v-if="plan.seed !== undefined"> · 种子 {{ plan.seed }}</span>
+      </p>
+      <p v-if="!plan.models.length">{{ outputLabel }}生成服务待配置。</p>
       <ul v-else class="model-options">
         <li v-for="model in plan.models" :key="`${model.providerId}/${model.modelId}`">
           <strong>{{ model.providerName }} · {{ model.modelName }}</strong>
           <ul v-if="model.incompatibilities.length">
             <li v-for="detail in model.incompatibilities" :key="detail">{{ detail }}</li>
           </ul>
-          <button v-else-if="model.estimatedUnits !== null" type="button" class="button secondary confirm-image"
+          <button v-else-if="model.estimatedUnits !== null" type="button" class="button secondary confirm-generation"
             :disabled="busy || submitting || submittedSinceCheck" @click="confirmGeneration(model)">
             确认生成 · {{ model.estimatedUnits }} 单位
           </button>
@@ -199,31 +211,32 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
       <p v-if="submitting" role="status">正在确认生成任务…</p>
     </div>
     <div v-if="latestJob || jobError" class="plan-result">
-      <p v-if="latestJob" role="status">最新图片任务 · {{ jobStates[latestJob.state] }}</p>
+      <p v-if="latestJob" role="status">最新{{ outputLabel }}任务 · {{ jobStates[latestJob.state] }}</p>
       <p v-if="jobError" class="feedback error" role="alert">{{ jobError }}</p>
-      <figure v-if="imageUrl" class="plan-image">
-        <a :href="imageUrl" target="_blank" rel="noopener noreferrer">
-          <img :src="imageUrl" :alt="imageLabel" loading="lazy">
+      <figure v-if="resultUrl" class="plan-output">
+        <a v-if="kind === 'image'" :href="resultUrl" target="_blank" rel="noopener noreferrer">
+          <img :src="resultUrl" :alt="resultLabel" loading="lazy">
         </a>
-        <figcaption>{{ imageLabel }}</figcaption>
+        <video v-else :src="resultUrl" controls preload="metadata" playsinline :aria-label="resultLabel"></video>
+        <figcaption>{{ resultLabel }}</figcaption>
       </figure>
       <button type="button" class="button secondary" :disabled="loadingJob || submitting" @click="loadLatestJob">
-        {{ loadingJob ? '正在读取…' : '刷新图片任务' }}
+        {{ loadingJob ? '正在读取…' : `刷新${outputLabel}任务` }}
       </button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.image-plan, .plan-result, .model-options { display: grid; gap: 7px; }
-.image-plan { min-width: 0; padding-top: 12px; border-top: 1px solid var(--line); }
-.image-plan .button { justify-self: start; }
+.generation-plan, .plan-result, .model-options { display: grid; gap: 7px; }
+.generation-plan { min-width: 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.generation-plan .button { justify-self: start; }
 .plan-result { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .plan-result p, .model-options { margin: 0; }
 .model-options { list-style: none; padding: 0; }
 .model-options > li { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
-.confirm-image { display: flex; margin-top: 7px; }
-.plan-image { margin: 0; }
-.plan-image a { display: block; }
-.plan-image img { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
+.confirm-generation { display: flex; margin-top: 7px; }
+.plan-output { margin: 0; }
+.plan-output a { display: block; }
+.plan-output :is(img, video) { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
 </style>

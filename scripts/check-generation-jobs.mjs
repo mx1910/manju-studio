@@ -13,7 +13,7 @@ assert(['postgresql:', 'postgres:'].includes(database.protocol) && database.host
   'Use an explicit PostgreSQL database name and port on 127.0.0.1 for validation.')
 
 const { pool } = await import('../server/db.ts')
-const { submitConfirmedImageJob, submitGenerationJob } = await import('../server/generation-jobs.ts')
+const { submitConfirmedGenerationJob, submitGenerationJob } = await import('../server/generation-jobs.ts')
 const {
   claimGenerationJob, recordGenerationSubmission, finishGenerationJob,
   recoverExpiredGenerationJobs, resolveUncertainGenerationJob,
@@ -223,28 +223,28 @@ try {
     [ownerFixture.projectId, ownerFixture.shotId, ownerFixture.manifestId],
   )
   const imageRequest = {
-    ...ownerFixture, userId: owner.userId, reservedUnits: 3, idempotencyKey: randomUUID(),
+    ...ownerFixture, userId: owner.userId, kind: 'image', reservedUnits: 3, idempotencyKey: randomUUID(),
   }
   let quoteChecks = 0
   const approval = {
     providerId: 'local-fixture', modelId: 'image@fixture', manifestHash: imageManifest.sha256,
     async checkCurrentQuote() { quoteChecks += 1 },
   }
-  await assert.rejects(submitConfirmedImageJob(imageRequest, {
+  await assert.rejects(submitConfirmedGenerationJob(imageRequest, {
     ...approval, async checkCurrentQuote() { throw Object.assign(new Error('Changed quote'), { status: 409 }) },
   }), { status: 409 })
   await checkBalance(owner.userId, 5, 0)
   const [imageJob, repeated] = await Promise.all([
-    submitConfirmedImageJob(imageRequest, approval), submitConfirmedImageJob(imageRequest, approval),
+    submitConfirmedGenerationJob(imageRequest, approval), submitConfirmedGenerationJob(imageRequest, approval),
   ])
   assert.deepEqual(imageJob, repeated)
   assert.equal(quoteChecks, 1)
   await checkBalance(owner.userId, 2, 3)
-  await assert.rejects(submitConfirmedImageJob(imageRequest, { ...approval, modelId: 'other@fixture' }), { status: 409 })
-  await assert.rejects(submitConfirmedImageJob({ ...imageRequest, reservedUnits: 2 }, approval), { status: 409 })
+  await assert.rejects(submitConfirmedGenerationJob(imageRequest, { ...approval, modelId: 'other@fixture' }), { status: 409 })
+  await assert.rejects(submitConfirmedGenerationJob({ ...imageRequest, reservedUnits: 2 }, approval), { status: 409 })
   await assert.rejects(submitGenerationJob({ ...imageRequest, kind: 'image' }), { status: 409 })
   const { rows: [storedApproval] } = await pool.query(
-    'SELECT provider_id, model_id, manifest_sha256 FROM manju_domain.image_job_approvals WHERE project_id = $1 AND job_id = $2',
+    'SELECT provider_id, model_id, manifest_sha256 FROM manju_domain.generation_job_approvals WHERE project_id = $1 AND job_id = $2',
     [imageJob.projectId, imageJob.id],
   )
   assert.deepEqual(storedApproval, {
