@@ -137,5 +137,9 @@ export async function migrate() {
       const videos = await readFile(new URL('./model/generated-video-files.sql', import.meta.url), 'utf8')
       await client.query(videos)
     })
+    await applyMigration(client, '027-generation-job-recovery', async () => {
+      const recovery = await readFile(new URL('./model/generation-job-recovery.sql', import.meta.url), 'utf8')
+      await client.query(recovery)
+    })
   })
 }

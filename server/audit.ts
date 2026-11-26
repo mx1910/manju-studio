@@ -27,6 +27,7 @@ type ProjectEvent =
   | { action: 'asset.references_upgraded'; subjectId: string; facts: { targetVersionId: string; shotIds: string[] } }
   | { action: 'asset.archived' | 'asset.restored'; subjectId: string; facts: Record<string, never> }
   | { action: 'generation.submitted'; subjectId: string; facts: { manifestId: string } }
+  | { action: 'generation.cancelled'; subjectId: string; facts: { manifestId: string } }
   | { action: 'generation.settled'; subjectId: string; facts: { outcome: 'succeeded' | 'failed' } }
 
 export async function recordSecurityEvent(database: Pick<PoolClient, 'query'>, event: SecurityEvent) {

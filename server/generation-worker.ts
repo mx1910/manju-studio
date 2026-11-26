@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
+import type { GenerationFailureCode } from '../shared/domain.ts'
 import { recordProjectEvent } from './audit.ts'
 import { transaction } from './db.ts'
 import { HttpError } from './http.ts'
@@ -20,6 +21,7 @@ export interface ClaimedJob extends JobLease {
   manifestId: string
   kind: 'image' | 'video'
   externalTaskId: string | null
+  attempt: number
 }
 
 type ResultWriter = (client: PoolClient) => Promise<void>
@@ -27,6 +29,7 @@ type ResultWriter = (client: PoolClient) => Promise<void>
 interface JobOutcome {
   state: 'succeeded' | 'failed'
   actualUnits: number
+  failureCode?: GenerationFailureCode
 }
 
 interface LockedJob {
@@ -36,6 +39,12 @@ interface LockedJob {
 }
 
 const uuid = z.string().uuid()
+export const knownLocalApprovalQuery = `
+  SELECT 1 FROM manju_domain.generation_job_approvals approval
+  WHERE (approval.project_id, approval.job_id) = (job.project_id, job.id)
+    AND approval.provider_id = 'local'
+    AND ((job.kind = 'image' AND approval.model_id = 'placeholder')
+      OR (job.kind = 'video' AND approval.model_id = 'video-placeholder'))`
 
 function checkJobKey({ projectId, jobId }: JobKey) {
   if (!uuid.safeParse(projectId).success || !uuid.safeParse(jobId).success) {
@@ -62,6 +71,7 @@ async function claimJob(leaseMs: number, local?: { kind: ClaimedJob['kind']; pro
       WITH next_job AS (
         SELECT job.project_id, job.id FROM manju_domain.generation_jobs job
         WHERE (job.state = 'queued' OR ($3::text IS NOT NULL AND job.state = 'running' AND job.lease_expires_at <= clock_timestamp()))
+          AND ($3::text IS NOT NULL OR NOT EXISTS (${knownLocalApprovalQuery}))
           AND ($3::text IS NULL OR (job.kind = $5 AND EXISTS (
             SELECT 1 FROM manju_domain.generation_job_approvals approval
             WHERE approval.project_id = job.project_id AND approval.job_id = job.id
@@ -72,12 +82,13 @@ async function claimJob(leaseMs: number, local?: { kind: ClaimedJob['kind']; pro
       )
       UPDATE manju_domain.generation_jobs AS job
       SET state = 'running', lease_token = $1,
-          lease_expires_at = clock_timestamp() + ($2::double precision * interval '1 millisecond')
+          lease_expires_at = clock_timestamp() + ($2::double precision * interval '1 millisecond'),
+          attempt_count = job.attempt_count + 1
       FROM next_job
       WHERE job.project_id = next_job.project_id AND job.id = next_job.id
       RETURNING job.project_id AS "projectId", job.id AS "jobId", job.lease_token AS "leaseToken",
                 job.episode_id AS "episodeId", job.shot_id AS "shotId", job.manifest_id AS "manifestId", job.kind,
-                job.external_task_id AS "externalTaskId"`,
+                job.external_task_id AS "externalTaskId", job.attempt_count AS attempt`,
     [randomUUID(), leaseMs, local?.providerId ?? null, local?.modelId ?? null, local?.kind ?? null])
     return job ?? null
   })
@@ -110,10 +121,22 @@ export async function recordGenerationSubmission(lease: JobLease, externalTaskId
   })
 }
 
+export async function releaseGenerationReservation(
+  client: PoolClient, accountId: string, reservedUnits: number, actualUnits: number,
+): Promise<void> {
+  const budget = await client.query(`
+    UPDATE manju_domain.generation_budgets
+    SET held_units = held_units - $2::bigint, available_units = available_units + $3::bigint
+    WHERE account_id = $1 AND held_units >= $2::bigint`,
+  [accountId, reservedUnits, reservedUnits - actualUnits])
+  if (!budget.rowCount) throw new Error('Generation reservation accounting is inconsistent.')
+}
+
 async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | null, writeResult?: ResultWriter) {
   checkJobKey(key)
   if ((outcome.state !== 'succeeded' && outcome.state !== 'failed')
-    || !Number.isSafeInteger(outcome.actualUnits) || outcome.actualUnits < 0) {
+    || !Number.isSafeInteger(outcome.actualUnits) || outcome.actualUnits < 0
+    || (outcome.failureCode !== undefined && outcome.state !== 'failed')) {
     throw new HttpError(400, '生成任务的结算结果或实际用量无效。')
   }
 
@@ -129,10 +152,10 @@ async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | 
 
     const updated = await client.query(`
       UPDATE manju_domain.generation_jobs
-      SET state = $3, actual_units = $4, lease_token = NULL, lease_expires_at = NULL
+      SET state = $3, actual_units = $4, lease_token = NULL, lease_expires_at = NULL, failure_code = $7
       WHERE project_id = $1 AND id = $2 AND state = $5
         AND ($6::uuid IS NULL OR (lease_token = $6 AND lease_expires_at > clock_timestamp()))`,
-    [key.projectId, key.jobId, outcome.state, outcome.actualUnits, expectedState, leaseToken])
+    [key.projectId, key.jobId, outcome.state, outcome.actualUnits, expectedState, leaseToken, outcome.failureCode ?? null])
     if (!updated.rowCount) throw new HttpError(409, '生成任务租约已失效。')
     if (writeResult) await writeResult(client)
 
@@ -141,12 +164,7 @@ async function settleJob(key: JobKey, outcome: JobOutcome, leaseToken: string | 
       VALUES ($1, $2, $3, $4, $5)`,
     [key.projectId, key.jobId, outcome.state, outcome.actualUnits, job.reserved_units])
 
-    const budget = await client.query(`
-      UPDATE manju_domain.generation_budgets
-      SET held_units = held_units - $2::bigint, available_units = available_units + $3::bigint
-      WHERE account_id = $1 AND held_units >= $2::bigint`,
-    [job.requested_by, job.reserved_units, job.reserved_units - outcome.actualUnits])
-    if (!budget.rowCount) throw new Error('Generation reservation accounting is inconsistent.')
+    await releaseGenerationReservation(client, job.requested_by, job.reserved_units, outcome.actualUnits)
     await recordProjectEvent(client, key.projectId, job.requested_by, {
       action: 'generation.settled', subjectId: key.jobId, facts: { outcome: outcome.state },
     })
@@ -164,9 +182,10 @@ export async function recoverExpiredGenerationJobs(): Promise<number> {
   return transaction(async (client) => {
     const recovered = await client.query(`
       WITH expired AS (
-        SELECT project_id, id FROM manju_domain.generation_jobs
-        WHERE state = 'running' AND lease_expires_at <= now()
-        FOR UPDATE SKIP LOCKED
+        SELECT job.project_id, job.id FROM manju_domain.generation_jobs job
+        WHERE job.state = 'running' AND job.lease_expires_at <= now()
+          AND NOT EXISTS (${knownLocalApprovalQuery})
+        FOR UPDATE OF job SKIP LOCKED
       )
       UPDATE manju_domain.generation_jobs AS job
       SET state = 'uncertain', lease_token = NULL, lease_expires_at = NULL
@@ -174,6 +193,25 @@ export async function recoverExpiredGenerationJobs(): Promise<number> {
       WHERE job.project_id = expired.project_id AND job.id = expired.id`)
     return recovered.rowCount ?? 0
   })
+}
+
+export function startGenerationRecovery(): () => Promise<void> {
+  let active: Promise<void> | undefined
+  let warningLogged = false
+  function sweep() {
+    if (active) return
+    active = recoverExpiredGenerationJobs().then(() => { warningLogged = false }).catch(() => {
+      if (!warningLogged) console.warn('生成任务状态暂未恢复，稍后重试。')
+      warningLogged = true
+    }).finally(() => { active = undefined })
+  }
+  const timer = setInterval(sweep, 10_000)
+  timer.unref()
+  sweep()
+  return async () => {
+    clearInterval(timer)
+    await active
+  }
 }
 
 // Only trusted reconciliation code may confirm an uncertain job's final charge.

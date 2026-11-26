@@ -183,7 +183,7 @@ try {
   )
   assert.equal(update.rowCount, 1)
   await assert.rejects(finishGenerationJob(expired, { state: 'failed', actualUnits: 0 }), { status: 409 })
-  assert.equal(await recoverExpiredGenerationJobs(), 1)
+  assert([0, 1].includes(await recoverExpiredGenerationJobs()), 'The background sweep may recover the expired job first.')
   assert.equal(await recoverExpiredGenerationJobs(), 0)
   assert.equal(await claimGenerationJob(), null, 'An uncertain job must not be automatically resubmitted.')
   const uncertainPath = `${ownerPath}/${uncertainJob.id}`
@@ -254,6 +254,22 @@ try {
   assert.equal(imageClaim?.jobId, imageJob.id)
   await finishGenerationJob(imageClaim, { state: 'failed', actualUnits: 0 })
   await checkBalance(owner.userId, 5, 0)
+  const cancelInput = { ...submission, reservedUnits: 2, idempotencyKey: randomUUID() }
+  const cancelTarget = await submitGenerationJob(cancelInput)
+  assert.equal(cancelTarget.canCancel, true)
+  await checkBalance(owner.userId, 3, 2)
+  const cancelPath = `${ownerPath}/${cancelTarget.id}/cancel`
+  await request(cancelPath, 404, post({}, other.session))
+  const [cancelled, sameCancellation] = await Promise.all([
+    json(cancelPath, 200, post({}, owner.session)), json(cancelPath, 200, post({}, owner.session)),
+  ])
+  assert.deepEqual(cancelled, sameCancellation)
+  assert.equal(cancelled.state, 'cancelled')
+  assert.equal(cancelled.actualUnits, null)
+  assert.equal(cancelled.canCancel, false)
+  assert.deepEqual(await submitGenerationJob(cancelInput), cancelled)
+  await checkBalance(owner.userId, 5, 0)
+  assert.equal(await claimGenerationJob(), null)
   console.log('SAAS-04 PASS: job ownership, replay and reservation limits, exclusive claims, exact settlement, and uncertain-state recovery.')
 } finally {
   await pool.end()

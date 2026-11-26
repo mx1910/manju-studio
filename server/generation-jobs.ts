@@ -6,6 +6,7 @@ import type { GenerationJob, User } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
 import { recordProjectEvent } from './audit.ts'
 import { transaction } from './db.ts'
+import { knownLocalApprovalQuery, releaseGenerationReservation } from './generation-worker.ts'
 import { HttpError } from './http.ts'
 
 const uuid = z.uuid().transform((value) => value.toLowerCase())
@@ -45,12 +46,15 @@ type JobRow = {
   reserved_units: number
   actual_units: number | null
   created_at: Date
+  external_task_id: string | null
+  failure_code: GenerationJob['failureCode'] | null
+  is_local?: boolean
   media_result?: GenerationJob['imageResult'] | null
 }
 
-const jobColumns = 'id, project_id, episode_id, shot_id, manifest_id, requested_by, kind, state, reserved_units, actual_units, created_at'
+const jobColumns = 'id, project_id, episode_id, shot_id, manifest_id, requested_by, kind, state, reserved_units, actual_units, created_at, external_task_id, failure_code'
 const jobWithResult = `
-  job.*, (
+  job.*, EXISTS (${knownLocalApprovalQuery}) AS is_local, (
     SELECT jsonb_build_object('mediaId', candidate.media_id)
       || CASE WHEN approval.provider_id = 'local' THEN '{"localPlaceholder": true}'::jsonb ELSE '{}'::jsonb END
     FROM manju_domain.shot_candidates candidate
@@ -61,6 +65,10 @@ const jobWithResult = `
       AND candidate.kind = job.kind
     ORDER BY candidate.id LIMIT 1
   ) AS media_result`
+
+function canCancel(row: JobRow): boolean {
+  return (row.state === 'queued' && !row.external_task_id) || (row.state === 'running' && row.is_local === true)
+}
 
 function view(row: JobRow): GenerationJob {
   return {
@@ -74,6 +82,8 @@ function view(row: JobRow): GenerationJob {
     reservedUnits: row.reserved_units,
     actualUnits: row.actual_units,
     createdAt: row.created_at.toISOString(),
+    canCancel: canCancel(row),
+    ...(row.failure_code ? { failureCode: row.failure_code } : {}),
     ...(row.media_result ? row.kind === 'image' ? { imageResult: row.media_result } : { videoResult: row.media_result } : {}),
   }
 }
@@ -203,6 +213,38 @@ generationJobsRouter.get('/:jobId', async (req, res) => {
     )
     if (!record) throw new HttpError(404, '找不到这个任务。')
     return view(record)
+  })
+  res.json(job)
+})
+
+generationJobsRouter.post('/:jobId/cancel', async (req, res) => {
+  const { id: userId } = res.locals.user as User
+  const ids = z.object({ id: uuid, jobId: uuid }).safeParse(req.params)
+  if (!ids.success) throw new HttpError(404, '找不到这个任务。')
+  z.strictObject({}).parse(req.body)
+  const { id: projectId, jobId } = ids.data
+  const job = await transaction(async (client) => {
+    await requireOwner(client, projectId, userId)
+    const { rows: [record] } = await client.query<JobRow>(`
+      SELECT ${jobWithResult} FROM manju_domain.generation_jobs job
+      WHERE job.project_id = $1 AND job.id = $2 AND job.requested_by = $3
+      FOR UPDATE OF job
+    `, [projectId, jobId, userId])
+    if (!record) throw new HttpError(404, '找不到这个任务。')
+    if (record.state === 'cancelled') return view(record)
+    if (!canCancel(record)) throw new HttpError(409, '此任务当前无法取消，请刷新状态。')
+
+    const { rows: [cancelled] } = await client.query<JobRow>(`
+      UPDATE manju_domain.generation_jobs
+      SET state = 'cancelled', lease_token = NULL, lease_expires_at = NULL
+      WHERE project_id = $1 AND id = $2
+      RETURNING ${jobColumns}
+    `, [projectId, jobId])
+    await releaseGenerationReservation(client, userId, record.reserved_units, 0)
+    await recordProjectEvent(client, projectId, userId, {
+      action: 'generation.cancelled', subjectId: jobId, facts: { manifestId: record.manifest_id },
+    })
+    return view(cancelled)
   })
   res.json(job)
 })

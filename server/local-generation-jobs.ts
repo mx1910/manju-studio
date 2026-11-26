@@ -5,12 +5,14 @@ import { pool } from './db.ts'
 import { saveGeneratedVideo } from './generated-video.ts'
 import { claimLocalGenerationJob, finishGenerationJob, recordGenerationSubmission } from './generation-worker.ts'
 import type { ClaimedJob } from './generation-worker.ts'
+import { HttpError } from './http.ts'
 import { localImageModelId, localImageProvider } from './local-image-provider.ts'
 import { isLocalVideoAvailable, localVideoModelId, localVideoProviderId, renderLocalVideo } from './local-video-provider.ts'
 import { prepareImage, saveGeneratedImage } from './media.ts'
 import { verifyShotManifestHash } from './shot-manifest.ts'
 
 const pollIntervalMs = 750
+const maxLocalAttempts = 3
 
 type LocalResult = { taskId: string; save: (client: PoolClient, projectId: string) => Promise<string> }
 interface LocalWorker {
@@ -65,10 +67,18 @@ async function renderVideoJob(job: ClaimedJob, manifest: ShotManifest): Promise<
 async function executeNext(worker: LocalWorker): Promise<boolean> {
   const job = await claimLocalGenerationJob(worker.kind, worker.providerId, worker.modelId, worker.leaseMs)
   if (!job) return false
+  if (job.attempt > maxLocalAttempts) {
+    await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'recovery_limit' })
+    return true
+  }
   const manifest = await loadManifest(job, worker)
-  const output = manifest && await worker.render(job, manifest).catch(() => undefined)
+  if (!manifest) {
+    await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'invalid_plan' })
+    return true
+  }
+  const output = await worker.render(job, manifest).catch(() => undefined)
   if (!output || (job.externalTaskId && job.externalTaskId !== output.taskId)) {
-    await finishGenerationJob(job, { state: 'failed', actualUnits: 0 })
+    await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'execution_failed' })
     return true
   }
 
@@ -94,9 +104,11 @@ function startWorker(worker: LocalWorker): () => Promise<void> {
     try {
       if (await executeNext(worker)) delay = 0
       warningLogged = false
-    } catch {
-      if (!warningLogged) console.warn(`本地${worker.kind === 'image' ? '图片' : '视频'}任务暂不可处理，稍后重试。`)
-      warningLogged = true
+    } catch (cause) {
+      if (!(cause instanceof HttpError && cause.status === 409)) {
+        if (!warningLogged) console.warn(`本地${worker.kind === 'image' ? '图片' : '视频'}任务暂不可处理，稍后重试。`)
+        warningLogged = true
+      }
     }
     schedule(delay)
   }

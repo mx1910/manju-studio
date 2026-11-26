@@ -8,7 +8,9 @@ const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind'];
 const plan = shallowRef<ShotImagePlan | ShotVideoPlan>()
 const checking = shallowRef(false)
 const submitting = shallowRef(false)
+const cancelling = shallowRef(false)
 const submittedSinceCheck = shallowRef(false)
+const retrySourceJobId = shallowRef<string>()
 const error = shallowRef('')
 const request = new AbortController()
 const requestIds = new Map<string, string>()
@@ -30,6 +32,15 @@ const jobStates: Record<GenerationJob['state'], string> = {
   uncertain: '等待核对',
   cancelled: '已取消',
 }
+const failureMessages: Record<NonNullable<GenerationJob['failureCode']>, string> = {
+  invalid_plan: '生产清单无法读取。',
+  execution_failed: '执行生成任务时出错。',
+  recovery_limit: '任务已达到恢复次数上限。',
+}
+const failureMessage = computed(() => {
+  const job = latestJob.value
+  return job?.state === 'failed' && job.failureCode ? failureMessages[job.failureCode] : undefined
+})
 const latestResult = computed(() => kind === 'image' ? latestJob.value?.imageResult : latestJob.value?.videoResult)
 const resultUrl = computed(() => {
   const mediaId = latestResult.value?.mediaId
@@ -56,23 +67,31 @@ function belongsToManifest(job: GenerationJob) {
     && (!episodeId || job.episodeId === episodeId)
 }
 
-async function readJob<T>(url: string) {
+async function requestJob<T>(url: string, options?: RequestInit) {
   const lookup = new AbortController()
   const cancel = () => lookup.abort()
   const timer = window.setTimeout(cancel, 10000)
   request.signal.addEventListener('abort', cancel, { once: true })
   try {
-    return await api<T>(url, { signal: lookup.signal })
+    return await api<T>(url, { ...options, signal: lookup.signal })
   } finally {
     clearTimeout(timer)
     request.signal.removeEventListener('abort', cancel)
   }
 }
 
+async function readExactJob(jobId: string) {
+  const job = await requestJob<GenerationJob>(`${jobsPath}/${encodeURIComponent(jobId)}`)
+  if (job.id !== jobId || !belongsToManifest(job)) {
+    throw new ApiError(409, '返回的任务与所选清单不一致。')
+  }
+  return job
+}
+
 function scheduleJobPoll() {
   clearTimeout(pollTimer)
   const state = latestJob.value?.state
-  if (!request.signal.aborted && remainingPolls > 0 && (state === 'queued' || state === 'running')) {
+  if (!request.signal.aborted && !cancelling.value && remainingPolls > 0 && (state === 'queued' || state === 'running')) {
     pollTimer = window.setTimeout(pollJob, 2000)
   }
 }
@@ -83,11 +102,8 @@ async function pollJob() {
   const version = jobRequestVersion
   remainingPolls -= 1
   try {
-    const updated = await readJob<GenerationJob>(`${jobsPath}/${encodeURIComponent(job.id)}`)
+    const updated = await readExactJob(job.id)
     if (version !== jobRequestVersion || request.signal.aborted) return
-    if (updated.id !== job.id || !belongsToManifest(updated)) {
-      throw new ApiError(409, '返回的任务与所选清单不一致。')
-    }
     latestJob.value = updated
     jobError.value = ''
   } catch (cause) {
@@ -100,13 +116,13 @@ async function pollJob() {
 }
 
 async function loadLatestJob() {
-  if (loadingJob.value || request.signal.aborted) return
+  if (loadingJob.value || submitting.value || cancelling.value || request.signal.aborted) return
   loadingJob.value = true
   clearTimeout(pollTimer)
   const version = ++jobRequestVersion
   const query = new URLSearchParams({ shotId: shot.id, manifestId: id, kind })
   try {
-    const jobs = await readJob<GenerationJob[]>(`${jobsPath}?${query}`)
+    const jobs = await requestJob<GenerationJob[]>(`${jobsPath}?${query}`)
     if (version !== jobRequestVersion || request.signal.aborted) return
     latestJob.value = jobs.find(belongsToManifest)
     jobError.value = ''
@@ -115,6 +131,34 @@ async function loadLatestJob() {
     if (version === jobRequestVersion && !request.signal.aborted) jobError.value = `暂时无法读取${outputLabel}任务。`
   } finally {
     loadingJob.value = false
+    if (version === jobRequestVersion) scheduleJobPoll()
+  }
+}
+
+async function cancelLatestJob() {
+  const job = latestJob.value
+  if (!job?.canCancel || props.archived || props.busy || loadingJob.value || submitting.value
+    || cancelling.value || request.signal.aborted) return
+  cancelling.value = true
+  jobError.value = ''
+  clearTimeout(pollTimer)
+  const version = ++jobRequestVersion
+  try {
+    const cancelled = await requestJob<GenerationJob>(`${jobsPath}/${encodeURIComponent(job.id)}/cancel`, json('POST', {}))
+    if (cancelled.id !== job.id || !belongsToManifest(cancelled) || cancelled.state !== 'cancelled') {
+      throw new ApiError(409, '取消回执与当前任务不一致。')
+    }
+    if (!request.signal.aborted && version === jobRequestVersion) latestJob.value = cancelled
+  } catch (cause) {
+    if (request.signal.aborted || version !== jobRequestVersion) return
+    const current = await readExactJob(job.id).catch(() => undefined)
+    if (request.signal.aborted || version !== jobRequestVersion) return
+    if (current) latestJob.value = current
+    if (current?.state !== 'cancelled') {
+      jobError.value = cause instanceof ApiError ? cause.message : '暂时无法确认任务是否已取消。'
+    }
+  } finally {
+    cancelling.value = false
     if (version === jobRequestVersion) scheduleJobPoll()
   }
 }
@@ -131,12 +175,13 @@ function pendingRequestId(key: string) {
   return requestId
 }
 
-async function checkPlan() {
-  if (props.archived || props.busy || checking.value || submitting.value) return
+async function checkPlan(retryJobId?: string) {
+  if (props.archived || props.busy || checking.value || submitting.value || cancelling.value) return
   checking.value = true
   error.value = ''
   plan.value = undefined
   submittedSinceCheck.value = false
+  retrySourceJobId.value = retryJobId
   const query = new URLSearchParams({ manifestId: id })
   try {
     const result = await api<ShotImagePlan | ShotVideoPlan>(`${path}?${query}`, { signal: request.signal })
@@ -149,12 +194,20 @@ async function checkPlan() {
   }
 }
 
+function checkRetryPlan() {
+  const job = latestJob.value
+  if (job && (job.state === 'failed' || job.state === 'cancelled')) void checkPlan(job.id)
+}
+
 async function confirmGeneration(model: ShotImagePlan['models'][number]) {
   const expectedUnits = model.estimatedUnits
-  if (props.archived || props.busy || checking.value || submitting.value || submittedSinceCheck.value || !plan.value
+  if (props.archived || props.busy || checking.value || submitting.value || cancelling.value || submittedSinceCheck.value || !plan.value
     || model.incompatibilities.length || expectedUnits === null) return
   const { providerId, modelId } = model
-  const key = `manju:${kind}-confirmation:${JSON.stringify([projectId, id, providerId, modelId, expectedUnits])}`
+  const identity = [projectId, id, providerId, modelId, expectedUnits]
+  const key = retrySourceJobId.value
+    ? `manju:${kind}-retry:${JSON.stringify([...identity, retrySourceJobId.value])}`
+    : `manju:${kind}-confirmation:${JSON.stringify(identity)}`
   const requestId = pendingRequestId(key)
   submitting.value = true
   error.value = ''
@@ -184,8 +237,8 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
 
 <template>
   <section v-if="!archived || latestJob || jobError" class="generation-plan"
-    :aria-label="`${outputLabel}生成`" :aria-busy="checking || submitting">
-    <button v-if="!archived" type="button" class="button secondary" :disabled="busy || checking || submitting" @click="checkPlan">
+    :aria-label="`${outputLabel}生成`" :aria-busy="checking || submitting || cancelling">
+    <button v-if="!archived" type="button" class="button secondary" :disabled="busy || checking || submitting || cancelling" @click="checkPlan()">
       <component :is="outputIcon" :size="15" aria-hidden="true" />
       {{ checking ? '正在检查…' : `检查${outputLabel}生成条件` }}
     </button>
@@ -202,7 +255,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
             <li v-for="detail in model.incompatibilities" :key="detail">{{ detail }}</li>
           </ul>
           <button v-else-if="model.estimatedUnits !== null" type="button" class="button secondary confirm-generation"
-            :disabled="busy || submitting || submittedSinceCheck" @click="confirmGeneration(model)">
+            :disabled="busy || submitting || cancelling || submittedSinceCheck" @click="confirmGeneration(model)">
             确认生成 · {{ model.estimatedUnits }} 单位
           </button>
           <p v-else>当前未提供用量估算。</p>
@@ -212,6 +265,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
     </div>
     <div v-if="latestJob || jobError" class="plan-result">
       <p v-if="latestJob" role="status">最新{{ outputLabel }}任务 · {{ jobStates[latestJob.state] }}</p>
+      <p v-if="failureMessage">{{ failureMessage }}</p>
       <p v-if="jobError" class="feedback error" role="alert">{{ jobError }}</p>
       <figure v-if="resultUrl" class="plan-output">
         <a v-if="kind === 'image'" :href="resultUrl" target="_blank" rel="noopener noreferrer">
@@ -220,7 +274,15 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
         <video v-else :src="resultUrl" controls preload="metadata" playsinline :aria-label="resultLabel"></video>
         <figcaption>{{ resultLabel }}</figcaption>
       </figure>
-      <button type="button" class="button secondary" :disabled="loadingJob || submitting" @click="loadLatestJob">
+      <button v-if="!archived && latestJob?.canCancel" type="button" class="button secondary"
+        :disabled="busy || loadingJob || submitting || cancelling" @click="cancelLatestJob">
+        {{ cancelling ? '正在取消…' : '取消任务' }}
+      </button>
+      <button v-if="!archived && (latestJob?.state === 'failed' || latestJob?.state === 'cancelled')"
+        type="button" class="button secondary" :disabled="busy || checking || submitting || cancelling" @click="checkRetryPlan">
+        重新检查生成条件
+      </button>
+      <button type="button" class="button secondary" :disabled="loadingJob || submitting || cancelling" @click="loadLatestJob">
         {{ loadingJob ? '正在读取…' : `刷新${outputLabel}任务` }}
       </button>
     </div>

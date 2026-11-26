@@ -185,6 +185,7 @@ export interface ShotManifest {
 export interface ManifestCompileInput { kind?: 'image' | 'video'; seed?: number }
 
 export const maxGenerationUnits = 1_000_000_000
+export type GenerationFailureCode = 'invalid_plan' | 'execution_failed' | 'recovery_limit'
 
 export interface GenerationJob {
   id: string
@@ -197,6 +198,8 @@ export interface GenerationJob {
   reservedUnits: number
   actualUnits: number | null
   createdAt: string
+  canCancel: boolean
+  failureCode?: GenerationFailureCode
   imageResult?: { mediaId: string; localPlaceholder?: true }
   videoResult?: { mediaId: string; localPlaceholder?: true }
 }
