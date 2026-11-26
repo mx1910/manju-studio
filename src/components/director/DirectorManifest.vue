@@ -15,7 +15,7 @@ const props = defineProps<{
   currentStateManifestIds: ReadonlySet<string>
 }>()
 
-const emit = defineEmits<{ compile: [input: ManifestCompileInput] }>()
+const emit = defineEmits<{ compile: [input: ManifestCompileInput]; resultReady: [] }>()
 const selectedId = shallowRef('')
 const kind = shallowRef<NonNullable<ManifestCompileInput['kind']>>(props.manifests[0]?.generation?.kind ?? 'image')
 const seed = shallowRef<number | ''>(props.manifests[0]?.generation?.parameters.seed ?? '')
@@ -155,7 +155,8 @@ function compile() {
         </div>
         <DirectorContinuityReview :key="manifest.id" :manifest="manifest" :archived="archived" :busy="busy" />
         <DirectorGenerationPlan v-if="manifest.generation" :key="`generation-${manifest.id}`"
-          :manifest="manifest" :kind="manifest.generation.kind" :busy="busy || dirty" :archived="archived" />
+          :manifest="manifest" :kind="manifest.generation.kind" :busy="busy || dirty" :archived="archived"
+          @result-ready="emit('resultReady')" />
       </template>
       <div v-else class="manifest-empty">
         <ClipboardList :size="22" aria-hidden="true" />

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { Image as ImageIcon, Video as VideoIcon } from '@lucide/vue'
 import type { AssetReferenceView, AssetType, GenerationJob, ShotImagePlan, ShotManifest, ShotVideoPlan } from '../../../shared/domain.js'
 import { ApiError, api, json } from '../../api'
 
 const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind']; busy: boolean; archived: boolean }>()
+const emit = defineEmits<{ resultReady: [] }>()
 const plan = shallowRef<ShotImagePlan | ShotVideoPlan>()
 const checking = shallowRef(false)
 const submitting = shallowRef(false)
@@ -42,6 +43,9 @@ const failureMessage = computed(() => {
   return job?.state === 'failed' && job.failureCode ? failureMessages[job.failureCode] : undefined
 })
 const latestResult = computed(() => kind === 'image' ? latestJob.value?.imageResult : latestJob.value?.videoResult)
+watch(() => latestResult.value?.mediaId, (mediaId) => {
+  if (mediaId) emit('resultReady')
+})
 const resultUrl = computed(() => {
   const mediaId = latestResult.value?.mediaId
   const resource = kind === 'image' ? 'media' : 'videos'

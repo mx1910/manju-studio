@@ -141,5 +141,9 @@ export async function migrate() {
       const recovery = await readFile(new URL('./model/generation-job-recovery.sql', import.meta.url), 'utf8')
       await client.query(recovery)
     })
+    await applyMigration(client, '028-shot-candidate-review-links', async () => {
+      const reviews = await readFile(new URL('./model/shot-candidate-review-links.sql', import.meta.url), 'utf8')
+      await client.query(reviews)
+    })
   })
 }

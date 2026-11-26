@@ -27,6 +27,7 @@ import { findScriptOriginal, MAX_SCRIPT_FILE_BYTES, saveScriptOriginal } from '.
 import { planScriptShots } from './script-shot-planning.ts'
 import { decideScriptSuggestion, generateScriptSuggestions } from './script-suggestions.ts'
 import { findShotPreview, saveShotPreview } from './shot-preview.ts'
+import { shotCandidatesRouter } from './shot-candidates.ts'
 import { shotContinuityRouter } from './shot-continuity.ts'
 import { shotImagePlanRouter, shotVideoPlanRouter } from './shot-generation-plan.ts'
 import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
@@ -259,6 +260,7 @@ function bindingDetails(record: ProjectState, bindings: ShotAssetBinding[]): Sho
 export const projectRouter = Router()
 projectRouter.use('/:id/canvas', directorCanvasRouter)
 projectRouter.use('/:id/shots/:shotId/review', shotContinuityRouter)
+projectRouter.use('/:id/shots/:shotId/candidates', shotCandidatesRouter)
 projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
 projectRouter.use('/:id/shots/:shotId/video-plan', shotVideoPlanRouter)
 projectRouter.use('/:id/videos', generatedVideoRouter)

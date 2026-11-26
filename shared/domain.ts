@@ -204,6 +204,22 @@ export interface GenerationJob {
   videoResult?: { mediaId: string; localPlaceholder?: true }
 }
 
+export interface ShotCandidate {
+  id: string
+  jobId: string
+  manifestId: string
+  mediaId: string
+  kind: GenerationJob['kind']
+  createdAt: string
+  localPlaceholder?: true
+}
+
+export interface ShotCandidatePage {
+  shotId: string
+  candidates: ShotCandidate[]
+  nextBefore: number | null
+}
+
 export interface ShotGenerationReference {
   mediaId: string
   filename: string
@@ -257,6 +273,7 @@ export interface ShotReviewIssue {
   description: string
   status: 'open' | 'resolved'
   revision: number
+  candidateId?: string
   createdAt: string
   resolvedAt?: string
 }
@@ -264,6 +281,7 @@ export interface ShotReviewIssue {
 export interface ShotContinuityReview {
   shotId: string
   manifestId: string
+  candidateId?: string
   rules: ShotRuleFinding[]
   issues: ShotReviewIssue[]
 }

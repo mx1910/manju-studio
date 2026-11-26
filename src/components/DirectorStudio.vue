@@ -3,10 +3,12 @@ import { computed, defineAsyncComponent, reactive, shallowRef, watch } from 'vue
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Clapperboard, FileText, Layers3, Network, Plus, Save, X } from '@lucide/vue'
 import type {
   Asset, AssetType, AssetVersionReference, CreateShotInput, ManifestCompileInput, Project, ShotAssetBinding, ShotBindingConstraints,
-  ShotOrderInput, ShotPreview, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
+  ShotCandidate, ShotOrderInput, ShotPreview, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
 } from '../../shared/domain.js'
 import { deriveSceneWorldState } from '../../shared/world-state.js'
 import DirectorBindingConstraints from './director/DirectorBindingConstraints.vue'
+import DirectorCandidateGallery from './director/DirectorCandidateGallery.vue'
+import DirectorContinuityReview from './director/DirectorContinuityReview.vue'
 import DirectorManifest from './director/DirectorManifest.vue'
 import DirectorPreview from './director/DirectorPreview.vue'
 import DirectorShotStrip from './director/DirectorShotStrip.vue'
@@ -47,6 +49,8 @@ const creatingShot = shallowRef(false)
 const manualForm = reactive({ sceneId: '', title: '' })
 const assetToBind = shallowRef('')
 const formError = shallowRef('')
+const candidateRefresh = shallowRef(0)
+const reviewCandidate = shallowRef<ShotCandidate>()
 const drafts = reactive(new Map<string, UpdateShotInput>())
 
 const approvedVersion = computed(() =>
@@ -197,6 +201,7 @@ const compiledShotIds = computed(() => {
 const manifests = computed(() => props.project.manifests.filter((entry) =>
   entry.shot.id === selectedShot.value?.id,
 ).reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+const candidateReviewManifest = computed(() => manifests.value.find((entry) => entry.id === reviewCandidate.value?.manifestId))
 const dirtyShotIds = computed(() => new Set(props.project.shots.filter((shot) => {
   if (shot.archivedAt) return false
   const entry = drafts.get(shot.id)
@@ -294,6 +299,7 @@ watch(() => props.project.shots, (shots, previousShots) => {
 })
 
 watch(selectedShot, (shot, previous) => {
+  if (shot?.id !== previous?.id) reviewCandidate.value = undefined
   if (!shot) return
   if (shot.id !== previous?.id) {
     assetToBind.value = ''
@@ -649,8 +655,18 @@ function toggleShotArchive() {
             :key="`manifest-${selectedShot.id}`" :manifests="manifests" :busy="busy" :dirty="dirty"
             :has-current-manifest="compiledShotIds.has(selectedShot.id)" :archived="Boolean(selectedShot.archivedAt)"
             :current-state-manifest-ids="currentStateManifestIds"
-            @compile="compileManifest"
+            @compile="compileManifest" @result-ready="candidateRefresh += 1"
           />
+        </div>
+        <DirectorCandidateGallery class="director-candidates" :key="`candidates-${selectedShot.id}`"
+          :project-id="project.id" :shot-id="selectedShot.id" :refresh-version="candidateRefresh" @review="reviewCandidate = $event" />
+        <div v-if="reviewCandidate && candidateReviewManifest" class="director-candidates candidate-review-panel">
+          <div class="candidate-review-heading">
+            <span>候选 {{ reviewCandidate.id.slice(0, 8) }}</span>
+            <button type="button" class="button secondary" @click="reviewCandidate = undefined">关闭复核</button>
+          </div>
+          <DirectorContinuityReview :key="reviewCandidate.id" :manifest="candidateReviewManifest" :busy="busy"
+            :archived="Boolean(selectedShot.archivedAt)" :candidate-id="reviewCandidate.id" />
         </div>
       </div>
     </template>
@@ -695,6 +711,9 @@ function toggleShotArchive() {
 .director-empty h2 { font-size: 19px; }
 .director-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(270px, 1fr); gap: 16px; align-items: start; }
 .director-detail { display: grid; gap: 16px; min-width: 0; }
+.director-candidates { grid-column: 1 / -1; }
+.candidate-review-panel { padding: 15px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.candidate-review-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .director-editor { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
 .editor-header { flex-wrap: wrap; padding: 13px 18px; border-bottom: 1px solid var(--line); }
 .editor-header h2 { font-size: 15px; }

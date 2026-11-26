@@ -19,7 +19,7 @@ type ProjectEvent =
   | { action: 'shot.order_changed'; subjectId: string; facts: { shotIds: string[] } }
   | { action: 'story.event_confirmed'; subjectId: string; facts: { scriptVersionId: string; sceneId: string; kind: string; sequence: number } }
   | { action: 'canvas.saved'; subjectId: string; facts: { scriptVersionId: string; revision: number; nodeCount: number; edgeCount: number } }
-  | { action: 'shot.issue_recorded'; subjectId: string; facts: { shotId: string; manifestId: string; category: string; severity: string } }
+  | { action: 'shot.issue_recorded'; subjectId: string; facts: { shotId: string; manifestId: string; candidateId?: string; category: string; severity: string } }
   | { action: 'shot.issue_status_changed'; subjectId: string; facts: { shotId: string; manifestId: string; status: 'open' | 'resolved' } }
   | { action: 'script.idea_draft_created' | 'script.outline_draft_created'; subjectId: string; facts: { runId: string } }
   | { action: 'asset.approved' | 'asset.selection_changed'; subjectId: string; facts: { assetId: string } }

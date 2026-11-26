@@ -253,6 +253,32 @@ try {
   assert.equal((await request(outputPath, outsider)).status, 404)
   assert.deepEqual(await json(confirmationPath, 200, owner, localConfirmation), generated)
   assert.deepEqual((await json(path, 200, owner)).media, firstProject.media)
+  const candidatePath = shotPath + '/candidates'
+  const imageCandidates = await json(candidatePath + '?kind=image', 200, owner)
+  assert.equal(imageCandidates.shotId, shot.id)
+  assert.equal(imageCandidates.candidates.length, 1)
+  assert.equal(imageCandidates.candidates[0].jobId, generated.id)
+  assert.equal(imageCandidates.candidates[0].manifestId, first.id)
+  assert.equal(imageCandidates.candidates[0].mediaId, generated.imageResult.mediaId)
+  assert.equal(imageCandidates.candidates[0].localPlaceholder, true)
+  assert.equal(imageCandidates.nextBefore, null)
+  await json(candidatePath, 404, outsider)
+  await json(path + '/shots/' + randomUUID() + '/candidates', 404, owner)
+  assert.deepEqual((await json(candidatePath + '?kind=video', 200, owner)).candidates, [])
+  const candidateId = imageCandidates.candidates[0].id
+  const reviewPath = shotPath + '/review'
+  const candidateReviewPath = reviewPath + '?manifestId=' + first.id + '&candidateId=' + candidateId
+  assert.deepEqual((await json(candidateReviewPath, 200, owner)).issues, [])
+  await json(candidateReviewPath, 404, outsider)
+  const candidateIssue = {
+    manifestId: first.id, candidateId, requestId: randomUUID(), category: 'composition',
+    severity: 'warning', description: '检查占位图的构图和画幅。',
+  }
+  const writtenIssue = await json(reviewPath + '/issues', 200, owner, candidateIssue)
+  assert.equal(writtenIssue.candidateId, candidateId)
+  assert.equal(writtenIssue.issues[0].candidateId, candidateId)
+  assert.deepEqual(await json(reviewPath + '/issues', 200, owner, candidateIssue), writtenIssue)
+  assert.deepEqual(await json(candidateReviewPath, 200, owner), writtenIssue)
 
   await confirm({ position: 'right', detail: '转到车厢侧' })
   const secondProject = await compile()
@@ -265,6 +291,7 @@ try {
   assert.notEqual(second.stateSnapshot.id, initialSnapshot.id)
   assert.deepEqual(second.stateSnapshot.appliedSequences, [1, 2])
   assert.deepEqual(second.stateSnapshot.state.positions[character.id], { position: 'right', detail: '转到车厢侧' })
+  await json(reviewPath + '?manifestId=' + second.id + '&candidateId=' + candidateId, 404, owner)
   verifyGeneration(second, shot, 'image', undefined, [prop.id, style.id], [character.id])
 
   const videoInput = { kind: 'video', seed: 4294967295 }
@@ -296,6 +323,11 @@ try {
     assert.equal(finished.actualUnits, 0)
     assert.equal(finished.videoResult?.localPlaceholder, true)
     assert.equal(finished.imageResult, undefined)
+    const videoCandidates = await json(candidatePath + '?kind=video', 200, owner)
+    assert.equal(videoCandidates.candidates.length, 1)
+    assert.equal(videoCandidates.candidates[0].jobId, finished.id)
+    assert.equal(videoCandidates.candidates[0].mediaId, finished.videoResult.mediaId)
+    assert.deepEqual(await json(candidatePath + '?kind=image', 200, owner), imageCandidates)
     const videoOutputPath = path + '/videos/' + finished.videoResult.mediaId
     await request(videoOutputPath, outsider).then(response => assert.equal(response.status, 404))
     const head = await request(videoOutputPath, owner, undefined, 'HEAD')

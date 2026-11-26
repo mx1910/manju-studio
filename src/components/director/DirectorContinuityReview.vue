@@ -4,7 +4,7 @@ import { ClipboardCheck, Plus, RefreshCw } from '@lucide/vue'
 import type { ShotContinuityReview, ShotManifest, ShotReviewCategory, ShotReviewIssue, ShotReviewSeverity } from '../../../shared/domain.js'
 import { ApiError, api, json } from '../../api'
 
-const props = defineProps<{ manifest: ShotManifest; archived: boolean; busy: boolean }>()
+const props = defineProps<{ manifest: ShotManifest; archived: boolean; busy: boolean; candidateId?: string }>()
 
 type IssueDraft = Pick<ShotReviewIssue, 'category' | 'severity' | 'description'>
 type SubmittedDraft = IssueDraft & { requestId: string }
@@ -32,7 +32,7 @@ const canWrite = computed(() => review.value && !props.archived && !props.busy &
 const assetNames = computed(() => new Map(props.manifest.assets.map(asset => [asset.id, asset.name])))
 
 function applyReview(updated: ShotContinuityReview) {
-  if (updated.manifestId !== props.manifest.id || updated.shotId !== props.manifest.shot.id) {
+  if (updated.manifestId !== props.manifest.id || updated.shotId !== props.manifest.shot.id || updated.candidateId !== props.candidateId) {
     throw new ApiError(409, '返回的复核记录与当前清单不一致，请重试。')
   }
   review.value = updated
@@ -44,6 +44,7 @@ async function loadReview() {
   error.value = ''
   try {
     const query = new URLSearchParams({ manifestId: props.manifest.id })
+    if (props.candidateId) query.set('candidateId', props.candidateId)
     applyReview(await api<ShotContinuityReview>(`${endpoint}?${query}`, { signal: controller.signal }))
     reloadNeeded.value = false
   } catch (cause) {
@@ -80,7 +81,7 @@ async function addIssue() {
   const requestId = previous?.category === category && previous.severity === severity && previous.description === description
     ? previous.requestId : crypto.randomUUID()
   pendingIssue = { requestId, category, severity, description }
-  if (await saveIssue('', json('POST', { manifestId: props.manifest.id, ...pendingIssue }))) {
+  if (await saveIssue('', json('POST', { manifestId: props.manifest.id, candidateId: props.candidateId, ...pendingIssue }))) {
     pendingIssue = undefined
     draft.description = ''
     notice.value = '已记录问题。'
@@ -90,7 +91,9 @@ async function addIssue() {
 async function changeIssueStatus(issue: ShotReviewIssue) {
   if (!canWrite.value) return
   const status = issue.status === 'open' ? 'resolved' : 'open'
-  if (await saveIssue(`/${encodeURIComponent(issue.id)}`, json('PATCH', { status, expectedRevision: issue.revision }))) {
+  if (await saveIssue(`/${encodeURIComponent(issue.id)}`, json('PATCH', {
+    status, expectedRevision: issue.revision, candidateId: props.candidateId,
+  }))) {
     notice.value = status === 'resolved' ? '已标记为解决。' : '已重新打开问题。'
   }
 }
@@ -100,8 +103,8 @@ onBeforeUnmount(() => controller.abort())
 </script>
 
 <template>
-  <section class="continuity-review" aria-label="镜头连续性复核" :aria-busy="Boolean(operation)">
-    <h3><ClipboardCheck :size="16" aria-hidden="true" /> 镜头连续性复核</h3>
+  <section class="continuity-review" :aria-label="candidateId ? '候选复核' : '镜头连续性复核'" :aria-busy="Boolean(operation)">
+    <h3><ClipboardCheck :size="16" aria-hidden="true" /> {{ candidateId ? '候选复核' : '镜头连续性复核' }}</h3>
     <p v-if="operation === 'load'" class="review-help" role="status">正在加载复核…</p>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <button v-if="reloadNeeded || (!review && error)" type="button" class="button secondary" :disabled="Boolean(operation)" @click="loadReview">
@@ -132,6 +135,7 @@ onBeforeUnmount(() => controller.abort())
               <strong class="review-severity" :class="`is-${issue.severity}`">{{ severityLabels[issue.severity] }}</strong>
               <span>{{ categoryLabels[issue.category] }}</span>
               <span>{{ issue.status === 'open' ? '待解决' : '已解决' }}</span>
+              <span v-if="!candidateId && issue.candidateId" :title="issue.candidateId">候选 {{ issue.candidateId.slice(0, 8) }}</span>
             </div>
             <p>{{ issue.description }}</p>
             <div class="review-meta">
