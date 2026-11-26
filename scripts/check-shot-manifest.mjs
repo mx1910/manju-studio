@@ -209,6 +209,17 @@ try {
   await json(firstPlanPath, 401, undefined)
   await json(path + '/shots/' + randomUUID() + '/image-plan?manifestId=' + first.id, 404, owner)
   await json(shotPath + '/image-plan?manifestId=' + randomUUID(), 404, owner)
+  const confirmationPath = shotPath + '/image-plan/confirm'
+  const confirmation = {
+    manifestId: first.id, manifestHash: first.hash, providerId: 'unregistered-fixture',
+    modelId: 'fixture@v1', expectedUnits: 0, requestId: randomUUID(),
+  }
+  const jobsBefore = await json(path + '/generation/jobs', 200, owner)
+  await json(confirmationPath, 409, owner, confirmation)
+  await json(confirmationPath, 409, owner, { ...confirmation, manifestHash: '0'.repeat(64) })
+  await json(confirmationPath, 404, outsider, confirmation)
+  await json(confirmationPath, 400, owner, { ...confirmation, expectedUnits: -1 })
+  assert.deepEqual(await json(path + '/generation/jobs', 200, owner), jobsBefore)
 
   await confirm({ position: 'right', detail: '转到车厢侧' })
   const secondProject = await compile()

@@ -184,6 +184,21 @@ export interface ShotManifest {
 
 export interface ManifestCompileInput { kind?: 'image' | 'video'; seed?: number }
 
+export const maxGenerationUnits = 1_000_000_000
+
+export interface GenerationJob {
+  id: string
+  projectId: string
+  episodeId: string
+  shotId: string
+  manifestId: string
+  kind: 'image' | 'video'
+  state: 'queued' | 'running' | 'succeeded' | 'failed' | 'uncertain' | 'cancelled'
+  reservedUnits: number
+  actualUnits: number | null
+  createdAt: string
+}
+
 export interface ShotImagePlan {
   manifestId: string
   manifestHash: string

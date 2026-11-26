@@ -1,4 +1,5 @@
 import type { ProjectMedia, ShotImagePlan, ShotManifest } from '../shared/domain.ts'
+import { maxGenerationUnits } from '../shared/domain.ts'
 
 type Reference = NonNullable<ShotManifest['referenceMedia']>[number]
 type Requirements = Pick<ShotImagePlan, 'aspect' | 'seed'> & { references: readonly Reference[] }
@@ -51,7 +52,7 @@ export function imageModelOptions(input: Requirements, providers: readonly Image
     const estimate = incompatibilities.length ? null : model.estimateUnits(input)
     return {
       providerId: provider.id, providerName: provider.name, modelId: model.id, modelName: model.name, incompatibilities,
-      estimatedUnits: estimate !== null && Number.isSafeInteger(estimate) && estimate >= 0 ? estimate : null,
+      estimatedUnits: estimate !== null && Number.isSafeInteger(estimate) && estimate >= 0 && estimate <= maxGenerationUnits ? estimate : null,
     }
   }))
 }

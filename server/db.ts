@@ -126,5 +126,9 @@ export async function migrate() {
       const review = await readFile(new URL('./model/shot-continuity-review.sql', import.meta.url), 'utf8')
       await client.query(review)
     })
+    await applyMigration(client, '024-image-job-approvals', async () => {
+      const approvals = await readFile(new URL('./model/image-job-approvals.sql', import.meta.url), 'utf8')
+      await client.query(approvals)
+    })
   })
 }

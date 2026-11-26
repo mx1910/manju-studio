@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import type { User } from '../shared/domain.ts'
+import type { GenerationJob, User } from '../shared/domain.ts'
+import { maxGenerationUnits } from '../shared/domain.ts'
 import { recordProjectEvent } from './audit.ts'
 import { transaction } from './db.ts'
 import { HttpError } from './http.ts'
@@ -17,11 +18,16 @@ const submissionSchema = z.object({
   userId: uuid,
   idempotencyKey: uuid,
   kind: z.enum(['image', 'video']),
-  reservedUnits: z.number().int().min(0).max(1_000_000_000),
+  reservedUnits: z.number().int().min(0).max(maxGenerationUnits),
 })
 
 type Submission = z.input<typeof submissionSchema>
-type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'uncertain' | 'cancelled'
+type ImageApproval = {
+  providerId: string
+  modelId: string
+  manifestHash: string
+  checkCurrentQuote: (client: PoolClient) => Promise<void>
+}
 type JobRow = {
   id: string
   project_id: string
@@ -30,7 +36,7 @@ type JobRow = {
   manifest_id: string
   requested_by: string
   kind: Submission['kind']
-  state: JobState
+  state: GenerationJob['state']
   reserved_units: number
   actual_units: number | null
   created_at: Date
@@ -38,7 +44,7 @@ type JobRow = {
 
 const jobColumns = 'id, project_id, episode_id, shot_id, manifest_id, requested_by, kind, state, reserved_units, actual_units, created_at'
 
-function view(row: JobRow) {
+function view(row: JobRow): GenerationJob {
   return {
     id: row.id,
     projectId: row.project_id,
@@ -58,8 +64,7 @@ async function requireOwner(client: PoolClient, projectId: string, userId: strin
   if (!project.rowCount) throw new HttpError(404, '找不到这个项目。')
 }
 
-// Called by a trusted generation service after determining the reservation amount.
-export async function submitGenerationJob(submission: Submission) {
+async function enqueueGenerationJob(submission: Submission, approval?: ImageApproval): Promise<GenerationJob> {
   const parsed = submissionSchema.safeParse(submission)
   if (!parsed.success) throw new HttpError(400, '生成任务参数无效。')
   const input = parsed.data
@@ -73,8 +78,14 @@ export async function submitGenerationJob(submission: Submission) {
       [input.projectId, input.idempotencyKey],
     )
     if (existing) {
+      const { rows: [approved] } = await client.query<{ provider_id: string; model_id: string; manifest_sha256: string }>(
+        `SELECT provider_id, model_id, manifest_sha256 FROM manju_domain.image_job_approvals WHERE project_id = $1 AND job_id = $2`,
+        [input.projectId, existing.id],
+      )
       if (existing.requested_by !== input.userId || existing.episode_id !== input.episodeId || existing.shot_id !== input.shotId
-        || existing.manifest_id !== input.manifestId || existing.kind !== input.kind || existing.reserved_units !== input.reservedUnits) {
+        || existing.manifest_id !== input.manifestId || existing.kind !== input.kind || existing.reserved_units !== input.reservedUnits
+        || approved?.provider_id !== approval?.providerId || approved?.model_id !== approval?.modelId
+        || approved?.manifest_sha256 !== approval?.manifestHash) {
         throw new HttpError(409, '任务标识已用于另一份生成请求。')
       }
       return view(existing)
@@ -94,6 +105,7 @@ export async function submitGenerationJob(submission: Submission) {
     if (manifest.snapshot_version >= 1 && manifest.output_kind !== input.kind) {
       throw new HttpError(422, '生成类型与锁定的生产清单不一致。')
     }
+    if (approval) await approval.checkCurrentQuote(client)
 
     const { rows: [active] } = await client.query<{ count: number }>(
       `SELECT count(*)::integer AS count FROM manju_domain.generation_jobs
@@ -116,11 +128,27 @@ export async function submitGenerationJob(submission: Submission) {
       [input.projectId, input.episodeId, input.shotId, randomUUID(), input.manifestId,
         input.idempotencyKey, input.kind, input.userId, input.reservedUnits],
     )
+    if (approval) {
+      await client.query(
+        `INSERT INTO manju_domain.image_job_approvals (project_id, job_id, provider_id, model_id, manifest_sha256)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [input.projectId, job.id, approval.providerId, approval.modelId, approval.manifestHash],
+      )
+    }
     await recordProjectEvent(client, input.projectId, input.userId, {
       action: 'generation.submitted', subjectId: job.id, facts: { manifestId: input.manifestId },
     })
     return view(job)
   })
+}
+
+// Internal entry point for callers that already determined the reservation amount.
+export function submitGenerationJob(submission: Submission): Promise<GenerationJob> {
+  return enqueueGenerationJob(submission)
+}
+
+export function submitConfirmedImageJob(submission: Omit<Submission, 'kind'>, approval: ImageApproval): Promise<GenerationJob> {
+  return enqueueGenerationJob({ ...submission, kind: 'image' }, approval)
 }
 
 export const generationJobsRouter = Router({ mergeParams: true })
