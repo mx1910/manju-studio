@@ -36,7 +36,7 @@ shotCandidatesRouter.get('/', async (req, res) => {
     LEFT JOIN LATERAL (
       SELECT candidate.id, candidate.job_id AS "jobId", job.manifest_id AS "manifestId",
              candidate.media_id AS "mediaId", candidate.kind, media.created_at AS "createdAt",
-             edits.source_candidate_id AS "sourceCandidateId",
+             COALESCE(edits.source_candidate_id, candidate.source_image_id) AS "sourceCandidateId",
              EXISTS (
                SELECT 1 FROM manju_domain.shot_selection_events history
                WHERE (history.project_id, history.episode_id, history.shot_id, history.kind, history.candidate_id)

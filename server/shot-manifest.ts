@@ -6,11 +6,13 @@ import { deriveSceneWorldState } from '../shared/world-state.ts'
 import { canonicalJson } from './canonical-json.ts'
 import { HttpError } from './http.ts'
 import { persistStorySnapshot } from './story-world.ts'
+import { pinApprovedVideoSource } from './video-source.ts'
 
 export const manifestCompileInput = z.strictObject({
   kind: z.enum(['image', 'video']).optional(),
   seed: z.number().int().min(0).max(0xffff_ffff).optional(),
-})
+  useApprovedImage: z.boolean().optional(),
+}).refine(input => !input.useApprovedImage || input.kind === 'video')
 
 type ExistingManifest = Omit<ShotManifest, 'id' | 'hash' | 'createdAt'>
 type Baseline = Pick<ShotManifest, 'projectId' | 'shot' | 'source' | 'assets' | 'projectStyle'>
@@ -61,6 +63,8 @@ export async function compileShotManifest(
   if (!revision) throw new HttpError(409, '镜头修订未保存，请刷新后重试。')
 
   const stateSnapshot = await persistStorySnapshot(client, projectId, version, sceneId, events)
+  const sourceImage = input.kind === 'video' && input.useApprovedImage
+    ? await pinApprovedVideoSource(client, projectId, shot.id) : undefined
   const snapshot: ExistingManifest = {
     ...baseline,
     schemaVersion: 1,
@@ -80,6 +84,7 @@ export async function compileShotManifest(
         lockedAssetIds: assets.filter(({ localChange }) => localChange !== 'allowed').map(({ id }) => id),
         changeableAssetIds: assets.filter(({ localChange }) => localChange === 'allowed').map(({ id }) => id),
       },
+      ...(sourceImage ? { sourceImage } : {}),
     },
   }
   const canonical = canonicalJson(snapshot)

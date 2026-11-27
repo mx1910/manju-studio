@@ -161,6 +161,14 @@ export interface Shot {
   bindings: ShotAssetBinding[]
 }
 
+export interface ShotVideoSource {
+  candidateId: string
+  mediaId: string
+  sha256: string
+  mime: ProjectMedia['mime']
+  size: number
+}
+
 export interface ShotManifest {
   id: string
   projectId: string
@@ -179,10 +187,11 @@ export interface ShotManifest {
     kind: 'image' | 'video'
     parameters: { aspect: Shot['aspect']; durationSeconds: number; seed?: number }
     scope: { mode: 'full_shot'; shotId: string; lockedAssetIds: string[]; changeableAssetIds: string[] }
+    sourceImage?: ShotVideoSource
   }
 }
 
-export interface ManifestCompileInput { kind?: 'image' | 'video'; seed?: number }
+export interface ManifestCompileInput { kind?: 'image' | 'video'; seed?: number; useApprovedImage?: boolean }
 
 export const maxGenerationUnits = 1_000_000_000
 export type GenerationFailureCode = 'invalid_plan' | 'execution_failed' | 'recovery_limit'
@@ -289,6 +298,7 @@ export interface ShotImagePlan {
 
 export interface ShotVideoPlan extends ShotImagePlan {
   durationSeconds: number
+  sourceImage?: ShotVideoSource
 }
 
 export interface GenerationUsage {

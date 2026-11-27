@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import type { ShotManifest } from '../shared/domain.ts'
+import type { ProjectMedia, ShotManifest } from '../shared/domain.ts'
 import { maxGeneratedVideoBytes } from './generated-video.ts'
 
 export const localVideoProviderId = 'local'
@@ -8,6 +8,9 @@ export const localVideoModelId = 'video-placeholder'
 export const maxLocalVideoSeconds = 120
 
 const ffmpeg = process.env.MANJU_FFMPEG_PATH?.trim() || 'ffmpeg'
+const maxKeyframeBytes = 5 * 1024 * 1024
+const maxKeyframePixels = 16 * 1024 * 1024
+const keyframeDecoders = { 'image/png': 'png', 'image/jpeg': 'mjpeg', 'image/webp': 'webp' } as const
 const dimensions = { '9:16': [360, 640], '16:9': [640, 360], '1:1': [448, 448] } as const
 const palettes = [
   { background: '18253A', panel: '2D4260', accent: '83C2F6' },
@@ -26,10 +29,10 @@ export function isLocalVideoAvailable(): boolean {
   return encoderAvailable
 }
 
-function encodeVideo(args: string[], signal: AbortSignal): Promise<Buffer> {
+function encodeVideo(args: string[], signal: AbortSignal, input?: Buffer): Promise<Buffer> {
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const process = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, shell: false, signal })
+    const process = spawn(ffmpeg, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, shell: false, signal })
     const chunks: Buffer[] = []
     let size = 0
     let limitReached = false
@@ -52,11 +55,18 @@ function encodeVideo(args: string[], signal: AbortSignal): Promise<Buffer> {
       }
       resolve(Buffer.concat(chunks, size))
     })
+    process.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') return
+      process.kill()
+      reject(new Error('Local video encoder could not read its image input.'))
+    })
+    process.stdin.end(input)
   })
 }
 
 export async function renderLocalVideo(
   manifest: ShotManifest, requestId: string, signal: AbortSignal,
+  source?: { bytes: Buffer; mime: ProjectMedia['mime'] },
 ): Promise<{ bytes: Buffer; taskId: string }> {
   signal.throwIfAborted()
   if (!isLocalVideoAvailable() || manifest.generation?.kind !== 'video'
@@ -71,25 +81,42 @@ export async function renderLocalVideo(
   }
 
   const [width, height] = size
-  const variation = createHash('sha256').update(seed === undefined ? requestId : String(seed)).digest()
-  const { background, panel, accent } = palettes[variation[0] % palettes.length]
-  const inset = Math.floor(Math.min(width, height) / 10)
-  const center = Math.floor(height / 2)
-  const bar = Math.floor(width * (34 + variation[1] % 20) / 100)
-  const filters = [
-    `drawbox=x=${inset}:y=${inset}:w=${width - inset * 2}:h=${height - inset * 2}:color=0x${panel}:t=fill`,
-    `drawbox=x=${inset}:y=${inset}:w=${width - inset * 2}:h=${height - inset * 2}:color=0x${accent}:t=2`,
-    `drawbox=x=${Math.floor((width - bar) / 2)}:y=${center - 2}:w=${bar}:h=4:color=0x${accent}:t=fill`,
-  ]
-  const args = [
-    '-hide_banner', '-loglevel', 'error', '-nostdin',
-    '-f', 'lavfi', '-i', `color=c=0x${background}:s=${width}x${height}:r=12`,
-    '-vf', filters.join(','), '-t', String(durationSeconds), '-an',
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin']
+  if (source) {
+    const decoder = keyframeDecoders[source.mime]
+    if (!decoder || !Buffer.isBuffer(source.bytes) || !source.bytes.length || source.bytes.length > maxKeyframeBytes) {
+      throw new Error('Invalid local video image input.')
+    }
+    const filters = [
+      `scale=w=${width}:h=${height}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+      `pad=w=${width}:h=${height}:x=(ow-iw)/2:y=(oh-ih)/2`,
+      'setsar=1',
+      `tpad=stop_mode=clone:stop_duration=${durationSeconds}`,
+    ]
+    args.push(
+      '-f', 'image2pipe', '-framerate', '12', '-c:v', decoder, '-max_pixels', String(maxKeyframePixels), '-i', 'pipe:0',
+      '-vf', filters.join(','),
+    )
+  } else {
+    const variation = createHash('sha256').update(seed === undefined ? requestId : String(seed)).digest()
+    const { background, panel, accent } = palettes[variation[0] % palettes.length]
+    const inset = Math.floor(Math.min(width, height) / 10)
+    const center = Math.floor(height / 2)
+    const bar = Math.floor(width * (34 + variation[1] % 20) / 100)
+    const filters = [
+      `drawbox=x=${inset}:y=${inset}:w=${width - inset * 2}:h=${height - inset * 2}:color=0x${panel}:t=fill`,
+      `drawbox=x=${inset}:y=${inset}:w=${width - inset * 2}:h=${height - inset * 2}:color=0x${accent}:t=2`,
+      `drawbox=x=${Math.floor((width - bar) / 2)}:y=${center - 2}:w=${bar}:h=4:color=0x${accent}:t=fill`,
+    ]
+    args.push('-f', 'lavfi', '-i', `color=c=0x${background}:s=${width}x${height}:r=12`, '-vf', filters.join(','))
+  }
+  args.push(
+    '-t', String(durationSeconds), '-an',
     '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-tune', 'stillimage', '-pix_fmt', 'yuv420p', '-g', '24',
     '-metadata', 'comment=Manju Studio demo preview',
     '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1',
-  ]
-  const bytes = await encodeVideo(args, signal)
-  const taskId = `local-video-v1.${requestId}.${aspect}.${durationSeconds}.${seed ?? 'none'}`
+  )
+  const bytes = await encodeVideo(args, signal, source?.bytes)
+  const taskId = `local-video-v1.${requestId}.${aspect}.${durationSeconds}.${seed ?? 'none'}${source ? '.keyframe' : ''}`
   return { bytes, taskId }
 }

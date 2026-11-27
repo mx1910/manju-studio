@@ -19,6 +19,7 @@ const emit = defineEmits<{ compile: [input: ManifestCompileInput]; resultReady: 
 const selectedId = shallowRef('')
 const kind = shallowRef<NonNullable<ManifestCompileInput['kind']>>(props.manifests[0]?.generation?.kind ?? 'image')
 const seed = shallowRef<number | ''>(props.manifests[0]?.generation?.parameters.seed ?? '')
+const useApprovedImage = shallowRef(Boolean(props.manifests[0]?.generation?.sourceImage))
 const outputLabels = { image: '图片', video: '视频' }
 const maxSeed = 4_294_967_295
 const validSeed = computed(() => seed.value === '' || (Number.isInteger(seed.value) && seed.value >= 0 && seed.value <= maxSeed))
@@ -56,7 +57,11 @@ function mediaUrl(projectId: string, mediaId: string) {
 function compile() {
   if (props.archived || props.busy || props.dirty || !validSeed.value) return
   selectedId.value = ''
-  emit('compile', { kind: kind.value, ...(seed.value === '' ? {} : { seed: seed.value }) })
+  emit('compile', {
+    kind: kind.value,
+    ...(seed.value === '' ? {} : { seed: seed.value }),
+    ...(kind.value === 'video' && useApprovedImage.value ? { useApprovedImage: true } : {}),
+  })
 }
 </script>
 
@@ -83,6 +88,10 @@ function compile() {
           <label>随机种子（可选）
             <input v-model="seed" type="number" min="0" :max="maxSeed" step="1" placeholder="不指定" />
           </label>
+          <label v-if="kind === 'video'" class="source-image-choice">
+            <input v-model="useApprovedImage" type="checkbox" />
+            使用当前正式图片作为首帧
+          </label>
           <p v-if="!validSeed" class="manifest-help" role="status">请输入 0 至 4,294,967,295 的整数。</p>
           <button type="submit" class="button secondary" :disabled="!validSeed">
             <LockKeyhole :size="15" aria-hidden="true" /> 创建生产清单
@@ -106,6 +115,14 @@ function compile() {
           <div><dt>规格</dt><dd>{{ manifest.shot.seconds }} 秒 · {{ manifest.shot.aspect }}</dd></div>
           <div v-if="manifest.generation"><dt>输出类型</dt><dd>{{ outputLabels[manifest.generation.kind] }}</dd></div>
           <div v-if="manifest.generation?.parameters.seed !== undefined"><dt>随机种子</dt><dd>{{ manifest.generation.parameters.seed }}</dd></div>
+          <div v-if="manifest.generation?.sourceImage">
+            <dt>锁定首帧</dt>
+            <dd>
+              <a :href="mediaUrl(manifest.projectId, manifest.generation.sourceImage.mediaId)" target="_blank" rel="noopener noreferrer">
+                查看首帧图片
+              </a>
+            </dd>
+          </div>
           <div v-if="manifest.referenceMedia"><dt>参考素材</dt><dd>{{ manifest.referenceMedia.length }} 项</dd></div>
           <div><dt>来源场次</dt><dd>{{ manifest.source.title }}</dd></div>
           <div v-if="styleSource"><dt>画风来源</dt><dd>{{ styleSource }}</dd></div>
@@ -189,6 +206,8 @@ function compile() {
 .compile-form, .compile-fields { display: grid; gap: 8px; }
 .compile-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
 .compile-fields label { display: grid; gap: 5px; font-size: 12px; }
+.compile-fields .source-image-choice { display: flex; align-items: center; gap: 8px; }
+.source-image-choice input { width: auto; margin: 0; }
 .compile-fields .button { justify-content: center; }
 .manifest-select { display: grid; gap: 6px; font-size: 12px; }
 .manifest-select select { min-width: 0; width: 100%; }

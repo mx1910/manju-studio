@@ -28,6 +28,7 @@ watch([() => latestJob.value?.id, () => latestJob.value?.state], ([id]) => {
   if (id) emit('usageChanged')
 })
 const availableUnits = computed(() => plan.value ? BigInt(plan.value.availableUnits) : null)
+const sourceImage = computed(() => plan.value && 'durationSeconds' in plan.value ? plan.value.sourceImage : undefined)
 const loadingJob = shallowRef(false)
 const jobError = shallowRef('')
 const jobStates: Record<GenerationJob['state'], string> = {
@@ -265,6 +266,12 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
         画幅 {{ plan.aspect }} · 锁定参考图 {{ plan.referenceCount }} 张<span v-if="'durationSeconds' in plan"> · 时长 {{ plan.durationSeconds }} 秒</span><span v-if="plan.seed !== undefined"> · 种子 {{ plan.seed }}</span>
       </p>
       <p v-if="availableUnits !== null">账户可用 {{ unitsFormat.format(availableUnits) }} 单位</p>
+      <p v-if="sourceImage">
+        视频首帧
+        <a :href="`/api${projectPath}/media/${encodeURIComponent(sourceImage.mediaId)}`" target="_blank" rel="noopener noreferrer">
+          查看锁定图片
+        </a>
+      </p>
       <details v-if="plan.references?.length" class="reference-details">
         <summary>查看参考图用途</summary>
         <ol class="reference-files">

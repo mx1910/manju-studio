@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import type { ImageEditRegion, ShotManifest } from '../shared/domain.ts'
+import type { ImageEditRegion, ShotManifest, ShotVideoSource } from '../shared/domain.ts'
 import { pool } from './db.ts'
 import { saveGeneratedVideo } from './generated-video.ts'
 import { claimLocalGenerationJob, finishGenerationJob, recordGenerationSubmission } from './generation-worker.ts'
@@ -12,11 +12,12 @@ import { isLocalVideoAvailable, localVideoModelId, localVideoProviderId, renderL
 import { prepareImage, saveGeneratedImage } from './media.ts'
 import { localImageEditModelId } from './shot-image-edits.ts'
 import { verifyShotManifestHash } from './shot-manifest.ts'
+import { readPinnedVideoSource } from './video-source.ts'
 
 const pollIntervalMs = 750
 const maxLocalAttempts = 3
 
-type LocalResult = { taskId: string; save: (client: PoolClient, projectId: string) => Promise<string> }
+type LocalResult = { taskId: string; sourceImageId?: string; save: (client: PoolClient, projectId: string) => Promise<string> }
 interface LocalWorker {
   kind: ClaimedJob['kind']
   providerId: string
@@ -62,8 +63,18 @@ async function renderImageJob(job: ClaimedJob, manifest: ShotManifest): Promise<
 }
 
 async function renderVideoJob(job: ClaimedJob, manifest: ShotManifest): Promise<LocalResult> {
-  const { taskId, bytes } = await renderLocalVideo(manifest, job.jobId, AbortSignal.timeout(40_000))
-  return { taskId, save: (client, projectId) => saveGeneratedVideo(client, projectId, bytes) }
+  const pinned = manifest.generation?.sourceImage
+  let source: { bytes: Buffer; mime: ShotVideoSource['mime'] } | undefined
+  if (pinned) {
+    const bytes = await readPinnedVideoSource(pool, manifest, pinned, true)
+    if (!bytes) throw new Error('Locked video source bytes are missing.')
+    source = { bytes, mime: pinned.mime }
+  }
+  const { taskId, bytes } = await renderLocalVideo(manifest, job.jobId, AbortSignal.timeout(40_000), source)
+  return {
+    taskId, sourceImageId: pinned?.candidateId,
+    save: (client, projectId) => saveGeneratedVideo(client, projectId, bytes),
+  }
 }
 
 async function renderRegionJob(job: ClaimedJob, manifest: ShotManifest): Promise<LocalResult> {
@@ -121,9 +132,9 @@ async function executeNext(worker: LocalWorker): Promise<boolean> {
   await finishGenerationJob(job, { state: 'succeeded', actualUnits: 0 }, async (client) => {
     const mediaId = await output.save(client, job.projectId)
     await client.query(`
-      INSERT INTO manju_domain.shot_candidates (project_id, episode_id, shot_id, id, job_id, kind, media_id)
-      VALUES ($1, $2, $3, $4, $5, $6, $7)
-    `, [job.projectId, job.episodeId, job.shotId, randomUUID(), job.jobId, job.kind, mediaId])
+      INSERT INTO manju_domain.shot_candidates (project_id, episode_id, shot_id, id, job_id, kind, media_id, source_image_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `, [job.projectId, job.episodeId, job.shotId, randomUUID(), job.jobId, job.kind, mediaId, output.sourceImageId ?? null])
   })
   return true
 }

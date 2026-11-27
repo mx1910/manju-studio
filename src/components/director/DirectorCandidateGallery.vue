@@ -224,6 +224,7 @@ onBeforeUnmount(() => {
           <video v-else :src="mediaUrl(item)" :aria-label="index === 0 ? '候选视频 A' : '候选视频 B'" controls playsinline preload="metadata" />
           <figcaption class="candidate-caption">
             <span>{{ optionLabels.get(item.id) }}</span>
+            <span v-if="item.sourceCandidateId" :title="item.sourceCandidateId">源候选 {{ item.sourceCandidateId.slice(0, 8) }}</span>
             <strong v-if="selection?.candidateId === item.id">正式{{ kindLabel }}</strong>
             <span v-else-if="item.wasSelected">曾批准</span>
             <div class="candidate-controls">

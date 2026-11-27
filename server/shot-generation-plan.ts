@@ -10,6 +10,7 @@ import { HttpError } from './http.ts'
 import { imageModelOptions } from './image-provider.ts'
 import { isLocalVideoAvailable, localVideoModelId, localVideoProviderId, maxLocalVideoSeconds } from './local-video-provider.ts'
 import { verifyShotManifestHash } from './shot-manifest.ts'
+import { readPinnedVideoSource } from './video-source.ts'
 
 const uuid = z.uuid().transform((value) => value.toLowerCase())
 const scope = z.object({ id: uuid, shotId: uuid })
@@ -70,12 +71,15 @@ async function readGenerationPlan(
   }
   if (kind === 'image') return { ...common, models: imageModelOptions({ aspect, seed, references }) }
 
+  const sourceImage = snapshot.generation.sourceImage
+  if (sourceImage) await readPinnedVideoSource(database, snapshot, sourceImage, false)
   const supportedDuration = Number.isSafeInteger(durationSeconds) && durationSeconds >= 1 && durationSeconds <= maxLocalVideoSeconds
   return {
     ...common, durationSeconds,
+    ...(sourceImage ? { sourceImage } : {}),
     models: isLocalVideoAvailable() ? [{
       providerId: localVideoProviderId, providerName: '本地预览', modelId: localVideoModelId,
-      modelName: '本地演示短片',
+      modelName: sourceImage ? '本地首帧演示短片' : '本地演示短片',
       incompatibilities: supportedDuration ? [] : [`本地演示短片支持 1 至 ${maxLocalVideoSeconds} 秒。`],
       estimatedUnits: supportedDuration ? 0 : null,
     }] : [],

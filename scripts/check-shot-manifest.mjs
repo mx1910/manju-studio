@@ -421,6 +421,26 @@ try {
   assert.equal(receipt.reviews.find(issue => issue.id === writtenIssue.issues[0].id).candidateId, candidateId)
   await json(path + '/export', 404, outsider)
   if (pool) await verifyPersistence(projectId, shot.id, [first, second, video, edited], referenceMedia)
+  await json(compilePath, 400, owner, { kind: 'image', useApprovedImage: true })
+  const framed = (await compile({ kind: 'video', seed: 0, useApprovedImage: true })).manifests.at(-1)
+  assert.notEqual(framed.id, edited.id)
+  assert.deepEqual(framed.generation.sourceImage, {
+    candidateId, mediaId: generated.imageResult.mediaId, sha256: sha256(originalPixels),
+    mime: 'image/png', size: originalPixels.length,
+  })
+  await selectCandidate(editedCandidateId, { ...approveFirst, requestId: randomUUID(), expectedSelectionId: restored.id })
+  const framedPlan = await json(videoPlanPath + '?manifestId=' + framed.id, 200, owner)
+  assert.deepEqual(framedPlan.sourceImage, framed.generation.sourceImage)
+  if (framedPlan.models.length) {
+    const queued = await json(videoPlanPath + '/confirm', 200, owner, {
+      manifestId: framed.id, manifestHash: framed.hash, providerId: 'local', modelId: 'video-placeholder',
+      expectedUnits: 0, requestId: randomUUID(),
+    })
+    const framedResult = await waitForJob(path, owner, queued)
+    assert.equal(framedResult.state, 'succeeded')
+    const currentVideos = await json(candidatePath + '?kind=video', 200, owner)
+    assert.equal(currentVideos.candidates.find(item => item.jobId === framedResult.id).sourceCandidateId, candidateId)
+  }
   console.log('SHOT-05 PASS: canonical manifests, verified media, world-state and revision pinning, concurrent replay, and immutable history.')
 } finally {
   await pool?.end()
