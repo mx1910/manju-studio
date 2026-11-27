@@ -59,14 +59,27 @@ const stopAgnesGeneration = startAgnesGenerationJobs()
 const stopGenerationRecovery = startGenerationRecovery(Boolean(stopAgnesGeneration))
 const server = app.listen(port, host, () => console.log(`片场工作台已启动 http://${host}:${port}`))
 let stopping = false
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => {
-    if (stopping) return
-    stopping = true
-    server.close(async () => {
+const desktopControl = process.env.MANJU_DESKTOP_CONTROL === '1'
+
+function shutdown() {
+  if (stopping) return
+  stopping = true
+  if (desktopControl) process.stdin.pause()
+  server.close(async () => {
+    try {
       await Promise.all([stopLocalGeneration(), stopAgnesGeneration?.(), stopGenerationRecovery(), stopTransfers?.()])
+    } finally {
       mediaStorage?.close()
       await pool.end()
-    })
+    }
   })
+}
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, shutdown)
+}
+if (desktopControl) {
+  process.stdin.once('end', shutdown)
+  process.stdin.once('error', shutdown)
+  process.stdin.resume()
 }

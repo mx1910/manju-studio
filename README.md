@@ -2,6 +2,20 @@
 
 第一阶段开发版，提供注册、登录和独立项目，并连接智能编剧、资产工作室和导演工作室。数据保存在 PostgreSQL 中。
 
+## Windows 试用版
+
+在 64 位 Windows 上双击 `ManjuStudio-0.1.0-Windows-x64-Setup.exe`。安装到当前 Windows 账号后会打开片场，后续可从开始菜单搜索「片场漫剧工作台」。片场界面优先使用独立的 Edge 应用窗口，也可以在浏览器打开。关闭片场控制窗口会结束本地服务。
+
+安装包内置运行环境、本地数据库和短片编码工具。注册账号、创建作品以及图片和视频的本地预览可直接使用。数据库和作品保存在 `%LOCALAPPDATA%\ManjuStudio\data`，重新安装保留这份数据。发布到公网的 SaaS 需要独立部署。
+
+Agnes 默认关闭。需要配置时，在数据目录的 `studio.env` 中填写服务端凭据和模型用量，再重新打开片场。片场本机版可使用 Agnes 分镜图和文生视频，外部视频参考链接需要由公开 HTTPS 部署提供。[Agnes 配置](#agnes-分镜图与短片)
+
+从源代码重新打包时，先运行 `npm.cmd ci`。构建机需要 Windows x64 版 Node.js、PostgreSQL、FFmpeg 和 Visual C++ 运行库文件，构建脚本可从现有工具安装位置取用。生成的安装包在 `outputs/windows`。
+
+```powershell
+& .\scripts\windows\Build-ManjuWindows.ps1
+```
+
 ## 在本机启动
 
 Windows 需要 Node.js 22.18+、npm 和 PostgreSQL 命令行工具。运行以下命令后访问 [片场工作台](http://127.0.0.1:5173/)。
