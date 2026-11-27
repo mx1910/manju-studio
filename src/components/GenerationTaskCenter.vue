@@ -25,12 +25,16 @@ const state = shallowRef<GenerationJob['state'] | ''>('')
 const loading = shallowRef(false)
 const cancelling = shallowRef('')
 const hasMore = shallowRef(false)
+const nextJobId = shallowRef<string>()
 const usageRefresh = shallowRef(0)
 const listError = shallowRef('')
 const cancelError = shallowRef('')
 const displayName = shallowRef(props.user.displayName)
 let listRequest: AbortController | undefined
 let cancelRequest: AbortController | undefined
+let statusRequest: AbortController | undefined
+let statusTimer: number | undefined
+let remainingStatusChecks = 0
 
 const endpoint = computed(() => `/projects/${encodeURIComponent(props.project.id)}/generation/jobs`)
 const shotTitles = computed(() => new Map(props.project.shots.map(shot => [shot.id, shot.title])))
@@ -47,7 +51,52 @@ function units(job: GenerationJob): string {
   return '—'
 }
 
+const activeJob = (job: GenerationJob) => job.state === 'queued' || job.state === 'running'
+
+function stopStatusChecks() {
+  clearTimeout(statusTimer)
+  statusRequest?.abort()
+  statusRequest = undefined
+}
+
+function scheduleStatusCheck() {
+  clearTimeout(statusTimer)
+  if (!loading.value && !cancelling.value && remainingStatusChecks > 0 && jobs.value.some(activeJob)) {
+    statusTimer = window.setTimeout(refreshStatuses, 3500)
+  }
+}
+
+async function refreshStatuses() {
+  const request = new AbortController()
+  statusRequest = request
+  const projectId = props.project.id
+  const active = jobs.value.filter(activeJob)
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)])
+  remainingStatusChecks -= 1
+  const results = await Promise.allSettled(active.map(job =>
+    api<GenerationJob>(`${endpoint.value}/${encodeURIComponent(job.id)}`, { signal }),
+  ))
+  if (statusRequest !== request || request.signal.aborted || projectId !== props.project.id) return
+  const updates = new Map<string, GenerationJob>()
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled' && result.value.id === active[index].id && result.value.projectId === projectId
+      && result.value.kind === active[index].kind && result.value.shotId === active[index].shotId) {
+      updates.set(result.value.id, result.value)
+    }
+  }
+  if (updates.size) {
+    if (active.some(job => updates.has(job.id) && updates.get(job.id)?.state !== job.state)) usageRefresh.value += 1
+    jobs.value = jobs.value.flatMap(item => {
+      const updated = updates.get(item.id) ?? item
+      return state.value && updated.state !== state.value ? [] : [updated]
+    })
+  }
+  statusRequest = undefined
+  scheduleStatusCheck()
+}
+
 async function loadJobs(before?: string) {
+  stopStatusChecks()
   listRequest?.abort()
   const request = new AbortController()
   listRequest = request
@@ -72,6 +121,8 @@ async function loadJobs(before?: string) {
     for (const job of items) combined.set(job.id, job)
     jobs.value = [...combined.values()]
     hasMore.value = items.length === pageSize && items.at(-1)?.id !== before
+    nextJobId.value = hasMore.value ? items.at(-1)?.id : undefined
+    remainingStatusChecks = 60
   } catch (cause) {
     if (listRequest === request && !request.signal.aborted) {
       listError.value = cause instanceof ApiError ? cause.message : '暂时无法读取生成任务。'
@@ -80,6 +131,7 @@ async function loadJobs(before?: string) {
     if (listRequest === request) {
       listRequest = undefined
       loading.value = false
+      scheduleStatusCheck()
     }
   }
 }
@@ -92,12 +144,13 @@ function refreshJobs() {
 }
 
 function loadMore() {
-  const lastJob = jobs.value.at(-1)
-  if (!filterBusy.value && !loading.value && hasMore.value && lastJob) void loadJobs(lastJob.id)
+  const cursor = nextJobId.value
+  if (!filterBusy.value && !loading.value && hasMore.value && cursor) void loadJobs(cursor)
 }
 
 async function cancelJob(job: GenerationJob) {
   if (filterBusy.value || loading.value || !job.canCancel || job.projectId !== props.project.id) return
+  stopStatusChecks()
   const request = new AbortController()
   cancelRequest = request
   cancelling.value = job.id
@@ -124,6 +177,7 @@ async function cancelJob(job: GenerationJob) {
     if (cancelRequest === request) {
       cancelRequest = undefined
       cancelling.value = ''
+      scheduleStatusCheck()
     }
   }
 }
@@ -140,9 +194,11 @@ watch([() => props.project.id, () => props.user.id, kind, state], () => {
   cancelError.value = ''
   jobs.value = []
   hasMore.value = false
+  nextJobId.value = undefined
   void loadJobs()
 }, { immediate: true })
 onBeforeUnmount(() => {
+  stopStatusChecks()
   listRequest?.abort()
   listRequest = undefined
   cancelRequest?.abort()
