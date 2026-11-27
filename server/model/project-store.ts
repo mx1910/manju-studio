@@ -9,6 +9,7 @@ export interface ProjectRow {
   revision: number
   created_at: Date
   updated_at: Date
+  archived_at?: Date | null
 }
 
 export function projectSummary(row: ProjectRow): ProjectSummary {
@@ -18,6 +19,7 @@ export function projectSummary(row: ProjectRow): ProjectSummary {
     revision: row.revision,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
+    ...(row.archived_at ? { archivedAt: row.archived_at.toISOString() } : {}),
   }
 }
 

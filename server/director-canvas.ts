@@ -49,8 +49,8 @@ function addShotNodes(nodes: DirectorCanvasNode[], shots: string[], saved: Direc
 
 async function requireCanvasVersion(client: PoolClient, scope: Scope, writing: boolean): Promise<void> {
   const { projectId, versionId, accountId } = scope
-  const { rows: [version] } = await client.query<{ approved: boolean }>(`
-    SELECT approval.script_version_id IS NOT NULL AS approved
+  const { rows: [version] } = await client.query<{ approved: boolean; archived: boolean }>(`
+    SELECT approval.script_version_id IS NOT NULL AS approved, project.archived_at IS NOT NULL AS archived
     FROM public.projects project
     JOIN manju_domain.script_versions version ON (version.project_id, version.episode_id) = (project.id, project.id)
     LEFT JOIN manju_domain.script_approvals approval
@@ -59,6 +59,7 @@ async function requireCanvasVersion(client: PoolClient, scope: Scope, writing: b
     FOR ${writing ? 'UPDATE' : 'SHARE'} OF project
   `, [projectId, accountId, versionId])
   if (!version) throw new HttpError(404, '找不到这个项目的剧本画布。')
+  if (writing && version.archived) throw new HttpError(409, '请先恢复已归档的项目。')
   if (!version.approved) throw new HttpError(409, '请先批准剧本版本，再打开导演画布。')
 }
 

@@ -14,6 +14,7 @@ export interface ProjectSummary {
   revision: number
   createdAt: string
   updatedAt: string
+  archivedAt?: string
 }
 
 export interface SourceScript {

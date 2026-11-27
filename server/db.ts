@@ -159,5 +159,9 @@ export async function migrate() {
         ON manju_domain.generation_jobs (project_id, created_at DESC, id DESC)
       `)
     })
+    await applyMigration(client, '032-project-archival', async () => {
+      const archive = await readFile(new URL('./model/project-archival.sql', import.meta.url), 'utf8')
+      await client.query(archive)
+    })
   })
 }

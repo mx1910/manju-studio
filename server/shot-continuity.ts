@@ -37,11 +37,12 @@ function ownedScope(params: unknown, user: User): Scope {
 }
 
 async function reviewContext(client: PoolClient, scope: Scope, writing: boolean): Promise<ReviewContext> {
-  const { rowCount } = await client.query(
-    `SELECT 1 FROM public.projects WHERE id = $1 AND owner_id = $2 FOR ${writing ? 'UPDATE' : 'SHARE'}`,
+  const { rows: [project] } = await client.query<{ archived_at: Date | null }>(
+    `SELECT archived_at FROM public.projects WHERE id = $1 AND owner_id = $2 FOR ${writing ? 'UPDATE' : 'SHARE'}`,
     [scope.projectId, scope.accountId],
   )
-  if (!rowCount) throw new HttpError(404, '找不到这个项目。')
+  if (!project) throw new HttpError(404, '找不到这个项目。')
+  if (writing && project.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
   const record = await readProjectState(client, scope.projectId)
   const shot = record.shots.find(({ id }) => id === scope.shotId)
   if (!shot) throw new HttpError(404, '找不到这个镜头。')

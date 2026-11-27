@@ -12,6 +12,7 @@ export type ProjectStart = ProjectExample | { mode: 'idea'; text: string } | { m
 export function useWorkspace() {
   const user = shallowRef<User | null>(null)
   const projects = shallowRef<ProjectSummary[]>([])
+  const archivedProjects = shallowRef<ProjectSummary[]>([])
   const project = shallowRef<Project | null>(null)
   const page = shallowRef<StudioPage>('home')
   const textProvider = shallowRef<TextProvider>('local-template')
@@ -23,6 +24,7 @@ export function useWorkspace() {
   function reset() {
     user.value = null
     projects.value = []
+    archivedProjects.value = []
     project.value = null
     page.value = 'home'
     textProvider.value = 'local-template'
@@ -44,11 +46,13 @@ export function useWorkspace() {
   }
 
   async function loadProjects() {
-    const [list, config] = await Promise.all([
+    const [list, archived, config] = await Promise.all([
       api<ProjectSummary[]>('/projects'),
+      api<ProjectSummary[]>('/projects?archived=true'),
       api<{ textProvider: TextProvider }>('/config'),
     ])
     projects.value = list
+    archivedProjects.value = archived
     textProvider.value = config.textProvider
   }
 
@@ -81,14 +85,17 @@ export function useWorkspace() {
 
   function remember(updated: Project) {
     project.value = updated
-    const { id, title, revision, createdAt, updatedAt } = updated
-    const summary = { id, title, revision, createdAt, updatedAt }
-    projects.value = [summary, ...projects.value.filter((item) => item.id !== id)]
+    const { id, title, revision, createdAt, updatedAt, archivedAt } = updated
+    const summary = { id, title, revision, createdAt, updatedAt, ...(archivedAt ? { archivedAt } : {}) }
+    const active = projects.value.filter((item) => item.id !== id)
+    const archived = archivedProjects.value.filter((item) => item.id !== id)
+    projects.value = archivedAt ? active : [summary, ...active]
+    archivedProjects.value = archivedAt ? [summary, ...archived] : archived
   }
 
   const openProject = (id: string, destination: StudioPage = 'overview') => run(async () => {
     project.value = await api<Project>(`/projects/${id}`)
-    page.value = destination
+    page.value = project.value.archivedAt ? 'overview' : destination
   })
 
   const createProject = (title: string, start?: ProjectStart) => run(async () => {
@@ -144,11 +151,12 @@ export function useWorkspace() {
   })
 
   function navigate(destination: StudioPage) {
+    if (project.value?.archivedAt && destination !== 'home' && destination !== 'overview') return
     page.value = destination
     error.value = ''
     notice.value = ''
   }
 
-  return { user, projects, project, page, textProvider, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
+  return { user, projects, archivedProjects, project, page, textProvider, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
     openProject, createProject, mutate, navigate }
 }

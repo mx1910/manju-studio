@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { ArrowDownRight, ArrowRight, Clapperboard, FileText, Film, Plus } from '@lucide/vue'
-import { shallowRef } from 'vue'
+import { computed, shallowRef } from 'vue'
 import type { ProjectSummary } from '../../shared/domain'
 import { scriptDraftInputLimit, scriptImportByteLimit } from '../../shared/domain'
 import type { ProjectStart } from '../useWorkspace'
 
-const props = defineProps<{ projects: ProjectSummary[]; busy: boolean }>()
+const props = defineProps<{ projects: ProjectSummary[]; archivedProjects: ProjectSummary[]; busy: boolean }>()
 const emit = defineEmits<{ open: [id: string]; create: [title: string, start?: ProjectStart] }>()
 const title = shallowRef('')
 const idea = shallowRef('')
 const file = shallowRef<File>()
 const fileError = shallowRef('')
 const entry = shallowRef<'idea' | 'import'>()
+const showArchived = shallowRef(false)
+const visibleProjects = computed(() => showArchived.value ? props.archivedProjects : props.projects)
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
 
 function submit() {
@@ -92,22 +94,27 @@ function startWithFile() {
 
   <section class="projects" aria-labelledby="projects-title">
     <div class="section-head">
-      <h2 id="projects-title">我的项目 <span>{{ projects.length }}</span></h2>
+      <h2 id="projects-title">我的项目 <span>{{ visibleProjects.length }}</span></h2>
       <div class="example-actions">
         <button class="button secondary" type="button" :disabled="busy" @click="emit('create', '末班车与纸鹤 · 完整剧本', 'script')"><FileText :size="16" /> 完整剧本范例</button>
         <button class="button secondary" type="button" :disabled="busy" @click="emit('create', '末班车与纸鹤 · 一句话', 'idea')"><Clapperboard :size="16" /> 一句话范例</button>
       </div>
     </div>
-    <div v-if="projects.length" class="project-grid">
-      <button v-for="(item, index) in projects" :key="item.id" class="project-card" type="button" :disabled="busy" @click="emit('open', item.id)">
+    <div class="project-list-filter" role="group" aria-label="项目状态">
+      <button type="button" class="button secondary" :aria-pressed="!showArchived" @click="showArchived = false">进行中</button>
+      <button type="button" class="button secondary" :aria-pressed="showArchived" @click="showArchived = true">已归档</button>
+    </div>
+    <div v-if="visibleProjects.length" class="project-grid">
+      <button v-for="(item, index) in visibleProjects" :key="item.id" class="project-card" type="button" :disabled="busy" @click="emit('open', item.id)">
         <span class="project-art" :class="`tone-${index % 3}`" aria-hidden="true"><Film :size="25" :stroke-width="1.35" /></span>
-        <span class="project-info"><strong>{{ item.title }}</strong><small>{{ date.format(new Date(item.updatedAt)) }}更新</small></span>
+        <span class="project-info"><strong>{{ item.title }}</strong><small v-if="item.archivedAt">{{ date.format(new Date(item.archivedAt)) }}归档</small><small v-else>{{ date.format(new Date(item.updatedAt)) }}更新</small></span>
         <ArrowRight class="project-arrow" :size="19" aria-hidden="true" />
       </button>
     </div>
     <div v-else class="empty-projects">
       <ArrowDownRight :size="24" aria-hidden="true" />
-      <div><strong>这里还没有作品</strong><p>创建一个项目，或打开范例了解剧本到分镜的流程。</p></div>
+      <strong v-if="showArchived">这里还没有归档项目</strong>
+      <div v-else><strong>这里还没有作品</strong><p>创建一个项目，或打开范例了解剧本到分镜的流程。</p></div>
     </div>
   </section>
 </template>
@@ -135,6 +142,8 @@ function startWithFile() {
 .projects{margin-top:34px}
 .section-head{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:15px}
 .section-head h2{margin:0;font-size:21px}
+.project-list-filter{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.project-list-filter [aria-pressed='true']{border-color:var(--accent)}
 .example-actions{display:flex;flex-wrap:wrap;gap:8px}
 .section-head h2 span{display:inline-grid;place-items:center;min-width:23px;padding:2px 4px;color:var(--muted);font-size:12px;border:1px solid var(--line);border-radius:5px;vertical-align:middle}
 .project-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:12px}

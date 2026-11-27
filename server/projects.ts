@@ -36,7 +36,7 @@ import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
 import { expandWithDeepSeek, textProvider } from './text-model.ts'
 import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
 
-const columns = 'id, title, revision, created_at, updated_at'
+const columns = 'id, title, revision, created_at, updated_at, archived_at'
 const uuid = z.string().uuid().transform((value) => value.toLowerCase())
 const text = (max: number) => z.string().max(max).refine((value) => !/[\0\uD800-\uDFFF]/u.test(value))
 const requiredText = (max: number) => text(max).refine((value) => Boolean(value.trim()))
@@ -121,6 +121,7 @@ async function changeProject(
       await recordSecurityEvent(client, { action: 'project.access_denied', accountId: userId, projectId: id })
       return null
     }
+    if (existing.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
     const previous = await readProjectState(client, existing.id)
     const record = structuredClone(previous)
     if (!(await change(record, client))) return { ...projectSummary(existing), ...previous }
@@ -260,6 +261,19 @@ function bindingDetails(record: ProjectState, bindings: ShotAssetBinding[]): Sho
 }
 
 export const projectRouter = Router()
+projectRouter.use('/:id', async (req, res, next) => {
+  if (!['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)
+    || (req.method === 'POST' && /^\/archive\/?$/iu.test(req.path))) return next()
+  const id = uuid.safeParse(req.params.id)
+  if (!id.success) return next()
+  const { id: accountId } = res.locals.user as User
+  const archived = await pool.query(
+    'SELECT 1 FROM public.projects WHERE id = $1 AND owner_id = $2 AND archived_at IS NOT NULL',
+    [id.data, accountId],
+  )
+  if (archived.rowCount) throw new HttpError(409, '请先恢复已归档的项目。')
+  next()
+})
 projectRouter.use('/:id/canvas', directorCanvasRouter)
 projectRouter.use('/:id/shots/:shotId/review', shotContinuityRouter)
 projectRouter.use('/:id/shots/:shotId/candidates', shotCandidatesRouter)
@@ -269,11 +283,12 @@ projectRouter.use('/:id/videos', generatedVideoRouter)
 projectRouter.use('/:id/generation/jobs', generationJobsRouter)
 projectRouter.get('/:id/generation/usage', readGenerationUsage)
 
-projectRouter.get('/', async (_req, res) => {
+projectRouter.get('/', async (req, res) => {
   const user = res.locals.user as User
+  const { archived } = z.object({ archived: z.enum(['true', 'false']).optional() }).parse(req.query)
   const { rows } = await pool.query<ProjectRow>(
-    `SELECT ${columns} FROM projects WHERE owner_id = $1 ORDER BY updated_at DESC, id DESC`,
-    [user.id],
+    `SELECT ${columns} FROM public.projects WHERE owner_id = $1 AND (archived_at IS NOT NULL) = $2 ORDER BY updated_at DESC, id DESC`,
+    [user.id, archived === 'true'],
   )
   res.json(rows.map(projectSummary))
 })
@@ -297,6 +312,31 @@ projectRouter.get('/:id', async (req, res) => {
   const user = res.locals.user as User
   if (!uuid.safeParse(req.params.id).success) throw new HttpError(404, '找不到这个项目。')
   res.json(await readOwnedProject(req.params.id, user.id))
+})
+
+projectRouter.post('/:id/archive', async (req, res) => {
+  const id = uuid.safeParse(req.params.id)
+  if (!id.success) throw new HttpError(404, '找不到这个项目。')
+  const { archived } = z.strictObject({ archived: z.boolean() }).parse(req.body)
+  const { id: accountId } = res.locals.user as User
+  const result = await transaction(async (client) => {
+    const { rows: [row] } = await client.query<ProjectRow>(
+      `SELECT ${columns} FROM public.projects WHERE id = $1 AND owner_id = $2 FOR UPDATE`, [id.data, accountId],
+    )
+    const current = ownedRow(row)
+    if (Boolean(current.archived_at) === archived) return project(client, current)
+    const { rows: [updated] } = await client.query<ProjectRow>(`
+      UPDATE public.projects
+      SET archived_at = CASE WHEN $2::boolean THEN clock_timestamp() END,
+          revision = revision + 1, updated_at = clock_timestamp()
+      WHERE id = $1 RETURNING ${columns}
+    `, [current.id, archived])
+    await recordProjectEvent(client, current.id, accountId, {
+      action: archived ? 'project.archived' : 'project.restored', subjectId: current.id, facts: {},
+    })
+    return project(client, updated)
+  })
+  res.json(result)
 })
 
 projectRouter.get('/:id/export', async (req, res) => {

@@ -5,7 +5,7 @@ import { ApiError, api } from '../api'
 
 type Destination = 'script' | 'assets' | 'director' | 'tasks'
 const props = defineProps<{ project: Project; busy: boolean }>()
-const emit = defineEmits<{ navigate: [destination: Destination] }>()
+const emit = defineEmits<{ navigate: [destination: Destination]; archive: [archived: boolean] }>()
 
 const production = shallowRef<CanvasProductionItem[]>()
 const productionError = shallowRef('')
@@ -68,12 +68,17 @@ onBeforeUnmount(() => pending?.abort())
       <div v-if="outputs"><dt>正式视频</dt><dd>{{ outputs.videos }}</dd></div>
     </dl>
     <p v-if="productionError" class="feedback error" role="alert">{{ productionError }}</p>
+    <p v-if="project.archivedAt" class="archive-status" role="status">项目已归档，可查看和导出。恢复后可继续制作。</p>
     <div class="overview-actions">
-      <button type="button" class="button primary" :disabled="busy" @click="emit('navigate', suggested.destination)">{{ suggested.label }}</button>
-      <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'script')">剧本</button>
-      <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'assets')">资产</button>
-      <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'director')">导演台</button>
-      <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'tasks')">生成任务</button>
+      <button v-if="project.archivedAt" type="button" class="button primary" :disabled="busy" @click="emit('archive', false)">恢复项目</button>
+      <template v-else>
+        <button type="button" class="button primary" :disabled="busy" @click="emit('navigate', suggested.destination)">{{ suggested.label }}</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'script')">剧本</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'assets')">资产</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'director')">导演台</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="emit('navigate', 'tasks')">生成任务</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="emit('archive', true)">归档项目</button>
+      </template>
       <a class="button secondary" :href="exportUrl" download>导出项目数据</a>
     </div>
   </section>
@@ -86,5 +91,6 @@ onBeforeUnmount(() => pending?.abort())
 .overview-counts dt { color: var(--muted); font-size: 12px; }
 .overview-counts dd { margin: 4px 0 0; font-size: 22px; }
 .overview-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.archive-status { margin: 0; color: var(--muted); }
 .overview-actions a { text-decoration: none; }
 </style>

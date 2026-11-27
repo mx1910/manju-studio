@@ -93,9 +93,12 @@ function view(row: JobRow): GenerationJob {
   }
 }
 
-async function requireOwner(client: PoolClient, projectId: string, userId: string) {
-  const project = await client.query('SELECT 1 FROM public.projects WHERE id = $1 AND owner_id = $2 FOR SHARE', [projectId, userId])
-  if (!project.rowCount) throw new HttpError(404, '找不到这个项目。')
+async function requireOwner(client: PoolClient, projectId: string, userId: string, writing = false) {
+  const { rows: [project] } = await client.query<{ archived_at: Date | null }>(
+    'SELECT archived_at FROM public.projects WHERE id = $1 AND owner_id = $2 FOR SHARE', [projectId, userId],
+  )
+  if (!project) throw new HttpError(404, '找不到这个项目。')
+  if (writing && project.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
 }
 
 async function enqueueGenerationJob(submission: Submission, approval?: GenerationApproval): Promise<GenerationJob> {
@@ -104,7 +107,7 @@ async function enqueueGenerationJob(submission: Submission, approval?: Generatio
   const input = parsed.data
   if (approval?.edit && input.kind !== 'image') throw new HttpError(422, '此局部修改需要图片任务。')
   return transaction(async (client) => {
-    await requireOwner(client, input.projectId, input.userId)
+    await requireOwner(client, input.projectId, input.userId, true)
     await client.query('INSERT INTO manju_domain.generation_budgets (account_id) VALUES ($1) ON CONFLICT DO NOTHING', [input.userId])
     await client.query('SELECT 1 FROM manju_domain.generation_budgets WHERE account_id = $1 FOR UPDATE', [input.userId])
 
@@ -251,7 +254,7 @@ generationJobsRouter.post('/:jobId/cancel', async (req, res) => {
   z.strictObject({}).parse(req.body)
   const { id: projectId, jobId } = ids.data
   const job = await transaction(async (client) => {
-    await requireOwner(client, projectId, userId)
+    await requireOwner(client, projectId, userId, true)
     const { rows: [record] } = await client.query<JobRow>(`
       SELECT ${jobWithResult} FROM manju_domain.generation_jobs job
       WHERE job.project_id = $1 AND job.id = $2 AND job.requested_by = $3

@@ -38,7 +38,7 @@ export const selectShotCandidate: RequestHandler = async (req, res) => {
   const input = selectionInput.parse(req.body)
   const selection = await transaction(async (client) => {
     const { rows: [shot] } = await client.query<{ archived: boolean }>(`
-      SELECT shot.archived_at IS NOT NULL AS archived
+      SELECT shot.archived_at IS NOT NULL OR project.archived_at IS NOT NULL AS archived
       FROM public.projects project
       JOIN manju_domain.shots shot ON (shot.project_id, shot.episode_id) = (project.id, project.id)
       WHERE project.id = $1 AND shot.id = $2 AND project.owner_id = $3
@@ -59,7 +59,7 @@ export const selectShotCandidate: RequestHandler = async (req, res) => {
         || prior.previous_selection_id !== input.expectedSelectionId) throw new HttpError(409, '请求编号已用于另一项候选决定。')
       return view(prior)
     }
-    if (shot.archived) throw new HttpError(409, '请先恢复此镜头，再修改正式候选。')
+    if (shot.archived) throw new HttpError(409, '请先恢复已归档的项目或镜头，再修改正式候选。')
 
     const { rows: [current] } = await client.query<{ selection_id: string; candidate_id: string }>(`
       SELECT selected.selection_id, event.candidate_id

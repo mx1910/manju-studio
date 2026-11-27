@@ -8,6 +8,7 @@ type SecurityEvent =
 
 type ProjectEvent =
   | { action: 'project.created'; subjectId: string; facts: Record<string, never> }
+  | { action: 'project.archived' | 'project.restored'; subjectId: string; facts: Record<string, never> }
   | { action: 'project.default_style_changed'; subjectId: string; facts: { assetId: string | null; versionId: string | null } }
   | { action: 'script.approved'; subjectId: string; facts: { episodeId: string } }
   | { action: 'script.analysis_completed'; subjectId: string; facts: { runId: string } }

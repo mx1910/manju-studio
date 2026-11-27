@@ -16,7 +16,7 @@ import type {
   ManifestCompileInput, ScriptMode, ShotOrderInput, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
 } from '../shared/domain'
 
-const { user, projects, project, page, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
+const { user, projects, archivedProjects, project, page, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
   openProject, createProject, mutate, navigate } = useWorkspace()
 const sections = [
   { id: 'overview', label: '项目概览', description: '查看当前作品的剧本、资产和镜头制作情况。', icon: LayoutDashboard },
@@ -58,6 +58,7 @@ function openGenerationShot(shotId: string) {
 }
 
 const post = (path: string, data: unknown, message?: string) => mutate(path, json('POST', data), message)
+const setProjectArchive = (archived: boolean) => post('/archive', { archived }, archived ? '项目已归档。' : '项目已恢复。')
 const requestDraft = (path: string, input: unknown) =>
   mutate(path, json('POST', input), '草案已生成，可以编辑或批准。', { refreshOnFailure: true })
 const addScript = (input: AddScriptInput) => {
@@ -125,7 +126,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <button class="nav-item" type="button" :aria-current="page === 'home' ? 'page' : undefined" :disabled="busy" @click="navigateTo('home')"><FolderOpen :size="17" /> 我的项目</button>
         <div v-if="project" class="sidebar-project">
           <p>{{ project.title }}</p>
-          <button v-for="section in sections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined" :disabled="busy" @click="navigateTo(section.id)">
+          <button v-for="section in sections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined"
+            :disabled="busy || Boolean(project.archivedAt && section.id !== 'overview')" @click="navigateTo(section.id)">
             <component :is="section.icon" :size="17" /> {{ section.label }}
           </button>
         </div>
@@ -142,7 +144,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
         <p v-if="notice" class="feedback success" role="status">{{ notice }}</p>
       </div>
-      <WorkspaceHome v-if="page === 'home'" :projects="projects" :busy="busy" @create="createProject" @open="openProject" />
+      <WorkspaceHome v-if="page === 'home'" :projects="projects" :archived-projects="archivedProjects" :busy="busy"
+        @create="createProject" @open="openProject" />
       <template v-else-if="project && activeSection">
         <header class="studio-header">
           <button class="breadcrumb" type="button" :disabled="busy" @click="navigateTo('home')"><ArrowLeft :size="15" /> 我的项目</button>
@@ -150,7 +153,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           <h1>{{ activeSection.label }}</h1>
           <p>{{ activeSection.description }}</p>
         </header>
-        <ProjectOverview v-if="page === 'overview'" :key="project.id" :project="project" :busy="busy" @navigate="navigateTo" />
+        <ProjectOverview v-if="page === 'overview'" :key="project.id" :project="project" :busy="busy"
+          @navigate="navigateTo" @archive="setProjectArchive" />
         <ScriptStudio v-if="page === 'script'" :key="project.id" :project="project" :busy="busy"
           @add-script="addScript" @resume-script="resumeScript" @import-file="importFile" @add-version="addScriptVersion"
           @analyze="analyzeScript" @suggest="suggestScript" @decide-suggestion="decideScriptSuggestion"
