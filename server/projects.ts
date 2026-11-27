@@ -11,6 +11,7 @@ import { generateAssetRequirements } from './asset-requirements.ts'
 import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
 import { pool, transaction } from './db.ts'
 import { directorCanvasRouter } from './director-canvas.ts'
+import { finalVideoRouter } from './final-video.ts'
 import { generationJobsRouter } from './generation-jobs.ts'
 import { readGenerationUsage } from './generation-usage.ts'
 import { generatedVideoRouter } from './generated-video.ts'
@@ -280,6 +281,7 @@ projectRouter.use('/:id/shots/:shotId/candidates', shotCandidatesRouter)
 projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
 projectRouter.use('/:id/shots/:shotId/video-plan', shotVideoPlanRouter)
 projectRouter.use('/:id/videos', generatedVideoRouter)
+projectRouter.use('/:id/final-video', finalVideoRouter)
 projectRouter.use('/:id/generation/jobs', generationJobsRouter)
 projectRouter.get('/:id/generation/usage', readGenerationUsage)
 

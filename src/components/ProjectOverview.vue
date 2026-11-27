@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { CanvasProductionItem, Project } from '../../shared/domain.js'
 import { ApiError, api } from '../api'
+import ProjectFinalVideo from './ProjectFinalVideo.vue'
 
 type Destination = 'script' | 'assets' | 'director' | 'tasks'
 const props = defineProps<{ project: Project; busy: boolean }>()
@@ -81,6 +82,7 @@ onBeforeUnmount(() => pending?.abort())
       </template>
       <a class="button secondary" :href="exportUrl" download>导出项目数据</a>
     </div>
+    <ProjectFinalVideo :project="project" :busy="busy" @open-director="emit('navigate', 'director')" />
   </section>
 </template>
 

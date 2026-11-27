@@ -455,6 +455,54 @@ try {
   assert.equal(restoredProject.archivedAt, undefined)
   assert.deepEqual(restoredProject.manifests, archivedProject.manifests)
   assert((await json('/projects', 200, owner)).some(item => item.id === projectId))
+
+  const deliveryPath = path + '/final-video'
+  const initialDelivery = await json(deliveryPath, 200, owner)
+  const activeShots = restoredProject.shots.filter(item => !item.archivedAt && item.scriptVersionId === version.id)
+  const originalOrder = activeShots.map(item => item.id)
+  assert.deepEqual(initialDelivery.shots.map(item => item.shotId), originalOrder)
+  assert(initialDelivery.shots.some(item => !item.approved))
+  assert(initialDelivery.blockingMessage)
+  await json(deliveryPath, 404, outsider)
+  await json(deliveryPath, 409, owner, { planHash: initialDelivery.hash })
+  if (videoModel) {
+    for (const item of initialDelivery.shots.filter(entry => !entry.approved)) {
+      const missing = path + '/shots/' + item.shotId
+      const { manifests } = await json(missing + '/manifests', 200, owner, { kind: 'video', seed: 3 })
+      const manifest = manifests.at(-1)
+      assert.equal(manifest.shot.id, item.shotId)
+      const queued = await json(missing + '/video-plan/confirm', 200, owner, {
+        manifestId: manifest.id, manifestHash: manifest.hash, providerId: 'local', modelId: 'video-placeholder',
+        expectedUnits: 0, requestId: randomUUID(),
+      })
+      const finished = await waitForJob(path, owner, queued)
+      assert.equal(finished.state, 'succeeded')
+      const { candidates } = await json(missing + '/candidates?kind=video', 200, owner)
+      const candidate = candidates.find(entry => entry.jobId === finished.id)
+      assert(candidate)
+      await json(missing + '/candidates/' + candidate.id + '/select', 200, owner, {
+        requestId: randomUUID(), expectedSelectionId: null, action: 'approve',
+      })
+    }
+    const ready = await json(deliveryPath, 200, owner)
+    assert(ready.shots.every(item => item.approved))
+    assert.equal(ready.blockingMessage, undefined)
+    const revisedOrder = originalOrder.toReversed()
+    await json(path + '/shots/order', 200, owner, { versionId: version.id, shotIds: revisedOrder, previousShotIds: originalOrder }, 'PATCH')
+    await json(deliveryPath, 409, owner, { planHash: ready.hash })
+    const revised = await json(deliveryPath, 200, owner)
+    assert.deepEqual(revised.shots.map(item => item.shotId), revisedOrder)
+    assert.equal(revised.aspect, activeShots.at(-1).aspect)
+    await json(deliveryPath, 404, outsider, { planHash: revised.hash })
+    const exported = await request(deliveryPath, owner, { planHash: revised.hash })
+    if (exported.status !== 200) assert.fail(`Final video export ${exported.status}: ${await exported.text()}`)
+    assert.match(exported.headers.get('Content-Type'), /^video\/mp4\b/u)
+    assert.match(exported.headers.get('Content-Disposition'), /^attachment; filename=(?:"manju-final-[a-f0-9]{8}\.mp4"|manju-final-[a-f0-9]{8}\.mp4)$/u)
+    assert.match(exported.headers.get('Cache-Control'), /no-store/u)
+    const assembled = Buffer.from(await exported.arrayBuffer())
+    assert.equal(assembled.toString('ascii', 4, 8), 'ftyp')
+    console.log(`Final video PASS: ${revisedOrder.length} approved clips, checked order and ownership, downloadable MP4.`)
+  }
   console.log('SHOT-05 PASS: canonical manifests, verified media, world-state and revision pinning, concurrent replay, and immutable history.')
 } finally {
   await pool?.end()

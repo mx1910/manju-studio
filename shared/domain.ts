@@ -222,6 +222,14 @@ export interface CanvasProductionItem {
   official?: true
 }
 
+export interface FinalVideoPlan {
+  hash: string
+  aspect: Shot['aspect'] | null
+  durationSeconds: number
+  shots: { shotId: string; title: string; seconds: number; approved: boolean }[]
+  blockingMessage?: string
+}
+
 export interface ShotCandidate {
   id: string
   jobId: string
