@@ -306,6 +306,11 @@ internal static class ManjuStudioLauncher
 
     private sealed class StudioSession : IDisposable
     {
+#if MANJU_MODEL_TEST_SETTINGS
+        private static readonly bool AllowModelTestSettings = true;
+#else
+        private static readonly bool AllowModelTestSettings = false;
+#endif
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         private static readonly object LogGate = new object();
         private static readonly HashSet<string> DesktopConfigKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -352,7 +357,7 @@ internal static class ManjuStudioLauncher
             File.Delete(StopRequest);
             RotateLog(nodeLog);
             RequireFiles();
-            Dictionary<string, string> providerConfig = ReadDesktopConfig();
+            var providerConfig = AllowModelTestSettings ? ReadDesktopConfig() : new Dictionary<string, string>();
             try
             {
                 report("正在准备本地数据库，首次启动需要多等一会儿…");
@@ -485,7 +490,7 @@ internal static class ManjuStudioLauncher
                 options.EnvironmentVariables["MANJU_HOST"] = "127.0.0.1";
                 options.EnvironmentVariables["MANJU_PORT"] = port.ToString();
                 options.EnvironmentVariables["MANJU_DESKTOP_CONTROL"] = "1";
-                options.EnvironmentVariables["MANJU_DESKTOP_SETTINGS_DIR"] = DataDirectory;
+                if (AllowModelTestSettings) options.EnvironmentVariables["MANJU_DESKTOP_SETTINGS_DIR"] = DataDirectory;
                 if (File.Exists(ffmpegExecutable)) options.EnvironmentVariables["MANJU_FFMPEG_PATH"] = ffmpegExecutable;
 
                 Volatile.Write(ref portInUse, 0);

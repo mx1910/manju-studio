@@ -5,7 +5,8 @@ param(
     [string]$NpmExecutable,
     [string]$PostgresDirectory,
     [string]$FFmpegDirectory,
-    [string]$VisualCppRuntimeDirectory
+    [string]$VisualCppRuntimeDirectory,
+    [switch]$WithoutModelTestSettings
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,9 @@ try {
     Invoke-Checked $NpmExecutable @('run', 'build')
     $version = (Get-Content -LiteralPath (Join-Path $projectRoot 'package.json') -Raw | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid package version for the Windows installer.' }
-    $finalPath = Join-Path $output.FullName "ManjuStudio-$version-Windows-x64-Setup.exe"
+    $packageName = if ($WithoutModelTestSettings) { "ManjuStudio-$version-Windows-x64-Release-Setup.exe" }
+        else { "ManjuStudio-$version-Windows-x64-Setup.exe" }
+    $finalPath = Join-Path $output.FullName $packageName
     $stage = Join-Path $temp 'payload'
     $runtimeOptions = @{ ProjectRoot = $projectRoot; StageDirectory = $stage; NpmExecutable = $NpmExecutable }
     if ($NodeExecutable) { $runtimeOptions.NodeExecutable = $NodeExecutable }
@@ -46,7 +49,9 @@ try {
     $common = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/win32manifest:$manifest")
     $launcher = Join-Path $stage 'ManjuStudio.exe'
-    Invoke-Checked $compiler ($common + @("/out:$launcher", (Join-Path $PSScriptRoot 'ManjuStudioLauncher.cs')))
+    $launcherOptions = $common + @("/out:$launcher", (Join-Path $PSScriptRoot 'ManjuStudioLauncher.cs'))
+    if (-not $WithoutModelTestSettings) { $launcherOptions += '/define:MANJU_MODEL_TEST_SETTINGS' }
+    Invoke-Checked $compiler $launcherOptions
 
     $zip = Join-Path $temp 'payload.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)

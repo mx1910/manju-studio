@@ -125,7 +125,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
       </button>
       <nav aria-label="工作台导航">
         <button class="nav-item" type="button" :aria-current="page === 'home' ? 'page' : undefined" :disabled="busy" @click="navigateTo('home')"><FolderOpen :size="17" /> 我的项目</button>
-        <button v-if="desktopModelSettings" class="nav-item" type="button" :aria-current="page === 'model-settings' ? 'page' : undefined" :disabled="busy" @click="navigateTo('model-settings')"><Settings :size="17" /> 模型设置</button>
+        <button v-if="desktopModelSettings" class="nav-item" type="button" :aria-current="page === 'model-settings' ? 'page' : undefined" :disabled="busy" @click="navigateTo('model-settings')"><Settings :size="17" /> 模型设置（试用）</button>
         <div v-if="project" class="sidebar-project">
           <p>{{ project.title }}</p>
           <button v-for="section in sections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined"
