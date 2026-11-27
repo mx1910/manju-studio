@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env server/index.ts --dev",
     "check": "vue-tsc --noEmit",
+    "check:acceptance": "node scripts/check-local-acceptance.mjs",
     "build": "npm run check && vite build",
     "start": "node --env-file-if-exists=.env server/index.ts"
   },

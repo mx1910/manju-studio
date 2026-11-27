@@ -79,4 +79,8 @@ node .\scripts\check-three-shots.mjs http://127.0.0.1:5173
 
 自动排列移植自 Toonflow v2.0.11，使用该版本的 Vue Flow 和 Dagre 依赖。生产构建随附第三方许可文件。[Toonflow 排列源码](https://github.com/HBAI-Ltd/Toonflow-app/blob/0f6ecd9675e199f763c38fa6f2d638f5c40ef278/apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts) · [Toonflow MIT 许可证](public/licenses/Toonflow-MIT.txt)
 
-导演台支持确认本地占位图或演示短片任务、查看进度及播放或打开结果。这两种本地生成选项用量为零。演示短片需要支持 H.264 编码的 FFmpeg，可用 PATH 或 `MANJU_FFMPEG_PATH` 提供。真实模型接入、正式候选审核、会员方案和公网发布属于后续阶段。
+导演台支持确认本地占位图或演示短片任务、查看进度、比较候选、记录问题以及批准和回退正式版本。这两种本地生成选项用量为零。演示短片需要支持 H.264 编码的 FFmpeg，可用 PATH 或 `MANJU_FFMPEG_PATH` 提供。真实模型接入、会员方案和公网发布属于后续阶段。
+
+## 本机功能验收
+
+构建后，在 `MANJU_ACCEPTANCE_DATABASE_URL` 配置独立测试用 PostgreSQL 数据库连接。地址使用 `127.0.0.1` 和明确的端口与数据库名，账号需要创建专用验收数据库的权限。运行 `npm run check:acceptance` 可检查本机功能。每项检查独立启动应用，结束时清理该项自行创建的数据库。可用 `npm run check:acceptance -- --list` 查看检查名称，或把名称作为参数运行指定检查。视频用例随本机 FFmpeg 能力启用。
