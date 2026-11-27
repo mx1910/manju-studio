@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { ScriptMode, ScriptScene, ScriptSegment, ScriptVersion, SourceScript } from '../shared/domain.ts'
+import { scriptImportTextLimit } from '../shared/domain.ts'
 import { HttpError } from './http.ts'
 
-export const MAX_SCRIPT_LENGTH = 80_000
+export const MAX_SCRIPT_LENGTH = scriptImportTextLimit
 const MAX_DOCX_WORKERS = 2
 const DOCX_TIMEOUT_MS = 8000
 let activeDocxWorkers = 0

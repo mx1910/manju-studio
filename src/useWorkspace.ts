@@ -7,7 +7,11 @@ export type StudioPage = 'home' | 'overview' | 'script' | 'assets' | 'director' 
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
-export type ProjectStart = ProjectExample | { mode: 'idea'; text: string } | { mode: 'import'; file: File }
+export type ProjectStart = ProjectExample
+  | { mode: 'idea'; text: string }
+  | { mode: 'outline'; text: string; durationSeconds: number }
+  | { mode: 'import'; text: string }
+  | { mode: 'import'; file: File }
 
 export function useWorkspace() {
   const user = shallowRef<User | null>(null)
@@ -121,11 +125,11 @@ export function useWorkspace() {
     } else {
       const scriptPath = `/projects/${created.id}/script`
       try {
-        const updated = start.mode === 'import'
+        const updated = 'file' in start
           ? await api<Project>(`${scriptPath}/import?filename=${encodeURIComponent(start.file.name)}`, {
             method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: start.file,
           })
-          : await api<Project>(scriptPath, json('POST', { mode: 'idea', text: start.text }))
+          : await api<Project>(scriptPath, json('POST', start.mode === 'outline' ? { ...start, localOnly: true } : start))
         remember(updated)
       } catch (cause) {
         if (!(cause instanceof ApiError && cause.status === 401)) {
@@ -134,7 +138,12 @@ export function useWorkspace() {
         }
         throw cause
       }
-      notice.value = start.mode === 'import' ? '已导入剧本，可继续编辑。' : '已生成剧本草稿，可继续编辑。'
+      const notices = {
+        import: '已导入剧本，可继续编辑。',
+        outline: '已从大纲生成草稿，可继续编辑。',
+        idea: '已生成剧本草稿，可继续编辑。',
+      }
+      notice.value = notices[start.mode]
     }
   })
 

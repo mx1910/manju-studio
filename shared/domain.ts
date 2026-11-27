@@ -436,6 +436,7 @@ export interface DesktopModelSettings {
   restartRequired: boolean
 }
 export const scriptDraftInputLimit = 8000
+export const scriptImportTextLimit = 80_000
 export const scriptImportByteLimit = 2 * 1024 * 1024
 export interface AssetVersionInput { description: string; mediaIds?: string[]; profile?: AssetProfile }
 export interface AddAssetInput extends AssetVersionInput { type: AssetType; name: string; characterId?: string }
