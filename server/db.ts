@@ -163,5 +163,9 @@ export async function migrate() {
       const archive = await readFile(new URL('./model/project-archival.sql', import.meta.url), 'utf8')
       await client.query(archive)
     })
+    await applyMigration(client, '033-generation-provider-receipts', async () => {
+      const receipts = await readFile(new URL('./model/generation-provider-receipts.sql', import.meta.url), 'utf8')
+      await client.query(receipts)
+    })
   })
 }

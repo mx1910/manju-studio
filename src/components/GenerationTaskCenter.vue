@@ -8,6 +8,7 @@ const props = defineProps<{ project: Project; user: User; busy: boolean }>()
 const emit = defineEmits<{ openShot: [shotId: string]; updateProfile: [displayName: string] }>()
 
 const pageSize = 30
+const jobTrackingMs = 35 * 60_000
 const kindLabels: Record<GenerationJob['kind'], string> = { image: '图片', video: '视频' }
 const stateLabels: Record<GenerationJob['state'], string> = {
   queued: '排队中', running: '生成中', succeeded: '已完成', failed: '生成失败', uncertain: '等待核对', cancelled: '已取消',
@@ -34,7 +35,7 @@ let listRequest: AbortController | undefined
 let cancelRequest: AbortController | undefined
 let statusRequest: AbortController | undefined
 let statusTimer: number | undefined
-let remainingStatusChecks = 0
+let statusTrackingStartedAt = 0
 
 const endpoint = computed(() => `/projects/${encodeURIComponent(props.project.id)}/generation/jobs`)
 const shotTitles = computed(() => new Map(props.project.shots.map(shot => [shot.id, shot.title])))
@@ -61,8 +62,9 @@ function stopStatusChecks() {
 
 function scheduleStatusCheck() {
   clearTimeout(statusTimer)
-  if (!loading.value && !cancelling.value && remainingStatusChecks > 0 && jobs.value.some(activeJob)) {
-    statusTimer = window.setTimeout(refreshStatuses, 3500)
+  const elapsed = Date.now() - statusTrackingStartedAt
+  if (!loading.value && !cancelling.value && statusTrackingStartedAt && elapsed < jobTrackingMs && jobs.value.some(activeJob)) {
+    statusTimer = window.setTimeout(refreshStatuses, elapsed < 120_000 ? 3_500 : 10_000)
   }
 }
 
@@ -72,7 +74,6 @@ async function refreshStatuses() {
   const projectId = props.project.id
   const active = jobs.value.filter(activeJob)
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)])
-  remainingStatusChecks -= 1
   const results = await Promise.allSettled(active.map(job =>
     api<GenerationJob>(`${endpoint.value}/${encodeURIComponent(job.id)}`, { signal }),
   ))
@@ -122,7 +123,7 @@ async function loadJobs(before?: string) {
     jobs.value = [...combined.values()]
     hasMore.value = items.length === pageSize && items.at(-1)?.id !== before
     nextJobId.value = hasMore.value ? items.at(-1)?.id : undefined
-    remainingStatusChecks = 60
+    statusTrackingStartedAt = Date.now()
   } catch (cause) {
     if (listRequest === request && !request.signal.aborted) {
       listError.value = cause instanceof ApiError ? cause.message : '暂时无法读取生成任务。'

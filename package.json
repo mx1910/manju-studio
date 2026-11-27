@@ -10,6 +10,8 @@
     "dev": "node --env-file-if-exists=.env server/index.ts --dev",
     "check": "vue-tsc --noEmit",
     "check:acceptance": "node scripts/check-local-acceptance.mjs",
+    "grant:generation-units": "node --env-file-if-exists=.env scripts/grant-generation-units.mjs",
+    "close:agnes-job": "node --env-file-if-exists=.env scripts/close-agnes-job.mjs",
     "build": "npm run check && vite build",
     "start": "node --env-file-if-exists=.env server/index.ts"
   },

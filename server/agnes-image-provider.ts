@@ -1,0 +1,136 @@
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import type { ProjectMedia } from '../shared/domain.ts'
+import { agnesConfig, agnesJson } from './agnes.ts'
+import type { ImageProvider } from './image-provider.ts'
+import { MAX_MEDIA_SIZE, prepareImage } from './media.ts'
+
+type ImageRequest = Parameters<ImageProvider['submit']>[0]
+
+export const agnesImageModel: ImageProvider['models'][number] = {
+  id: 'agnes-image-2.5-flash',
+  name: 'Agnes Image 2.5 Flash · 1K',
+  aspects: ['9:16', '16:9', '1:1'],
+  supportsSeed: false,
+  referenceMimeTypes: ['image/png', 'image/jpeg'],
+  maxReferences: 3,
+  maxReferenceBytes: MAX_MEDIA_SIZE,
+  estimateUnits: () => agnesConfig?.imageUnits ?? null,
+}
+
+const maxBase64Bytes = 4 * Math.ceil(MAX_MEDIA_SIZE / 3)
+const imageResponse = z.object({ data: z.tuple([z.object({ b64_json: z.string().min(1).max(maxBase64Bytes) })]) })
+const assetLabels = { character: '角色', look: '造型', location: '场景', prop: '道具', style: '画风' }
+const viewLabels = { front: '正面', side: '侧面', 'three-quarter': '四分之三侧面', back: '背面', overview: '全景', detail: '细节', other: '其他视角' }
+const positionLabels = { left: '左侧', center: '中央', right: '右侧' }
+const depthLabels = { foreground: '前景', midground: '中景', background: '背景' }
+const facingLabels = { camera: '面向镜头', left: '面向左侧', right: '面向右侧', away: '背向镜头' }
+const sizeLabels = { small: '小', medium: '中', large: '大' }
+
+function imagePrompt({ manifest, references }: ImageRequest): string {
+  const { shot, source, assets, generation, stateSnapshot } = manifest
+  const names = new Map(assets.map(({ id, name }) => [id, name]))
+  const locked = new Set(generation?.scope.lockedAssetIds)
+  const world = stateSnapshot?.state
+  const directions = assets.map(({ id, type, name, version, direction, characterId, constraints }) => {
+    const profile = version.profile
+    const details = [version.description, direction]
+    if (profile?.type === 'character') details.push(profile.appearance, profile.physique, profile.identifyingFeatures)
+    if (profile?.type === 'look') details.push(profile.clothing, profile.makeup, profile.hair, profile.accessories, profile.equipment)
+    if (profile?.type === 'location') details.push(profile.layout, profile.fixedObjects, profile.lighting)
+    if (profile?.type === 'prop') details.push(profile.shape, profile.scale, profile.state)
+    if (profile?.type === 'style') details.push(profile.palette, profile.linework, profile.lighting, profile.realism, profile.conventions)
+
+    const characterName = characterId && names.get(characterId)
+    if (characterName) details.push(`所属角色 ${characterName}`)
+    const costume = world?.costumes[id]
+    const costumeName = costume && names.get(costume.lookAssetId)
+    if (costumeName) details.push(`当前造型 ${costumeName}`)
+    let holderId: string | null | undefined = profile?.type === 'prop' ? profile.holderCharacterId : undefined
+    if (world && Object.hasOwn(world.propHolders, id)) holderId = world.propHolders[id]
+    if (constraints?.kind === 'prop' && constraints.holderCharacterId !== undefined) holderId = constraints.holderCharacterId
+    const holderName = holderId && names.get(holderId)
+    if (holderName) details.push(`由 ${holderName} 持有`)
+    if (holderId === null) details.push('当前无持有人')
+
+    const position = constraints?.position ?? world?.positions[id]?.position
+    if (position) details.push(`画面位置 ${positionLabels[position]}`)
+    if (world?.positions[id]?.detail) details.push(world.positions[id].detail)
+    if (constraints?.kind === 'character') {
+      if (constraints.depth) details.push(depthLabels[constraints.depth])
+      if (constraints.facing) details.push(facingLabels[constraints.facing])
+      if (constraints.size) details.push(`相对大小 ${sizeLabels[constraints.size]}`)
+      if (constraints.action) details.push(`动作 ${constraints.action}`)
+    }
+    if (constraints?.kind === 'prop' && constraints.state) details.push(`道具状态 ${constraints.state}`)
+    if (world?.environments[id]) details.push(`场景当前状态 ${world.environments[id]}`)
+    for (const note of world?.notes ?? []) {
+      if (note.assetId === id && note.text) details.push(note.text)
+    }
+    return `${assetLabels[type]} ${name}${locked.has(id) ? '（锁定）' : ''}：${details.filter(Boolean).join('；')}`
+  })
+  const descriptions = references.map(({ uses }, index) => {
+    const roles = uses.map(({ assetType, assetName, view }) => `${assetLabels[assetType]} ${assetName}${view ? `的${viewLabels[view]}` : ''}`)
+    return `参考图 ${index + 1}：${roles.join('、')}`
+  })
+  return [
+    '生成一张漫剧分镜图，按镜头构图和锁定资产制作，保持角色外观与场景细节一致。',
+    `镜头：${shot.title}`,
+    `画面：${shot.description}`,
+    shot.composition && `构图：${shot.composition}`,
+    source.text && `剧本原文（用于理解剧情和表演）：\n${source.text}`,
+    directions.length && `资产与场记：\n${directions.join('\n')}`,
+    descriptions.length && descriptions.join('\n'),
+  ].filter(Boolean).join('\n\n')
+}
+
+function verifiedReferenceUris({ manifest, references }: ImageRequest): string[] {
+  const pins = manifest.referenceMedia
+  if (!Array.isArray(pins) || pins.length !== references.length || references.length > agnesImageModel.maxReferences
+    || references.reduce((total, reference) => total + reference.bytes.byteLength, 0) > agnesImageModel.maxReferenceBytes) {
+    throw new Error('Agnes image reference limits or locked media count do not match.')
+  }
+  return references.map(({ mediaId, bytes, mime, size, sha256 }, index) => {
+    const pin = pins[index]
+    if (mediaId !== pin.mediaId || size !== pin.size || mime !== pin.mime || sha256 !== pin.sha256
+      || !agnesImageModel.referenceMimeTypes.includes(mime) || !size || size !== bytes.byteLength
+      || createHash('sha256').update(bytes).digest('hex') !== sha256) {
+      throw new Error('Agnes image reference no longer matches the locked media.')
+    }
+    return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`
+  })
+}
+
+export async function generateAgnesImage(input: ImageRequest, signal: AbortSignal): Promise<{
+  mime: ProjectMedia['mime']; bytes: Buffer
+}> {
+  const generation = input.manifest.generation
+  if (agnesConfig?.imageUnits === undefined || input.modelId !== agnesImageModel.id
+    || input.manifest.schemaVersion !== 1 || generation?.kind !== 'image'
+    || generation.scope.mode !== 'full_shot' || generation.scope.shotId !== input.manifest.shot.id
+    || !agnesImageModel.aspects.includes(generation.parameters.aspect) || generation.parameters.seed !== undefined) {
+    throw new Error('Invalid Agnes image input.')
+  }
+  const image = verifiedReferenceUris(input)
+  const payload = {
+    model: input.modelId,
+    prompt: imagePrompt(input),
+    size: '1K',
+    ratio: generation.parameters.aspect,
+    ...(image.length ? { extra_body: { image, response_format: 'b64_json' } } : { return_base64: true }),
+  }
+  const raw = await agnesJson('/v1/images/generations', {
+    method: 'POST', body: JSON.stringify(payload), signal,
+  }, maxBase64Bytes + 65_536)
+  const parsed = imageResponse.safeParse(raw)
+  if (!parsed.success) throw new Error('Agnes image response is missing a valid Base64 result.')
+
+  const encoded = parsed.data.data[0].b64_json
+  const bytes = Buffer.from(encoded, 'base64')
+  const canonical = bytes.toString('base64')
+  if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) {
+    throw new Error('Agnes image result uses invalid Base64.')
+  }
+  const prepared = prepareImage('agnes-image', bytes)
+  return { mime: prepared.metadata.mime, bytes }
+}

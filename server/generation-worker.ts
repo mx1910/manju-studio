@@ -15,6 +15,12 @@ interface JobLease extends JobKey {
   leaseToken: string
 }
 
+export interface GenerationWorkerTarget {
+  kind: 'image' | 'video'
+  providerId: string
+  modelId: string
+}
+
 export interface ClaimedJob extends JobLease {
   episodeId: string
   shotId: string
@@ -39,6 +45,10 @@ interface LockedJob {
 }
 
 const uuid = z.string().uuid()
+const agnesApprovalQuery = `
+  SELECT 1 FROM manju_domain.generation_job_approvals approval
+  WHERE (approval.project_id, approval.job_id) = (job.project_id, job.id)
+    AND approval.provider_id = 'agnes'`
 export const knownLocalApprovalQuery = `
   SELECT 1 FROM manju_domain.generation_job_approvals approval
   WHERE (approval.project_id, approval.job_id) = (job.project_id, job.id)
@@ -64,20 +74,25 @@ async function lockJob(client: PoolClient, { projectId, jobId }: JobKey): Promis
   return job
 }
 
-async function claimJob(leaseMs: number, local?: { kind: ClaimedJob['kind']; providerId: string; modelId: string }): Promise<ClaimedJob | null> {
+async function claimJob(
+  leaseMs: number, worker?: GenerationWorkerTarget, recovery: 'none' | 'local' | 'receipt' = 'none',
+): Promise<ClaimedJob | null> {
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new HttpError(400, '生成任务租约时长无效。')
   return transaction(async (client) => {
     const { rows: [job] } = await client.query<ClaimedJob>(`
       WITH next_job AS (
         SELECT job.project_id, job.id FROM manju_domain.generation_jobs job
-        WHERE (job.state = 'queued' OR ($3::text IS NOT NULL AND job.state = 'running' AND job.lease_expires_at <= clock_timestamp()))
-          AND ($3::text IS NOT NULL OR NOT EXISTS (${knownLocalApprovalQuery}))
+        WHERE (job.state = 'queued'
+          OR ($6 = 'local' AND job.state = 'running' AND job.lease_expires_at <= clock_timestamp())
+          OR ($6 = 'receipt' AND job.provider_poll_until > clock_timestamp()
+            AND (job.state = 'uncertain' OR (job.state = 'running' AND job.lease_expires_at <= clock_timestamp()))))
+          AND ($3::text IS NOT NULL OR (NOT EXISTS (${knownLocalApprovalQuery}) AND NOT EXISTS (${agnesApprovalQuery})))
           AND ($3::text IS NULL OR (job.kind = $5 AND EXISTS (
             SELECT 1 FROM manju_domain.generation_job_approvals approval
             WHERE approval.project_id = job.project_id AND approval.job_id = job.id
               AND approval.provider_id = $3 AND approval.model_id = $4
           )))
-        ORDER BY job.created_at, job.project_id, job.id
+        ORDER BY CASE WHEN $6 = 'receipt' THEN job.state = 'queued' ELSE false END, job.created_at, job.project_id, job.id
         LIMIT 1 FOR UPDATE OF job SKIP LOCKED
       )
       UPDATE manju_domain.generation_jobs AS job
@@ -89,7 +104,7 @@ async function claimJob(leaseMs: number, local?: { kind: ClaimedJob['kind']; pro
       RETURNING job.project_id AS "projectId", job.id AS "jobId", job.lease_token AS "leaseToken",
                 job.episode_id AS "episodeId", job.shot_id AS "shotId", job.manifest_id AS "manifestId", job.kind,
                 job.external_task_id AS "externalTaskId", job.attempt_count AS attempt`,
-    [randomUUID(), leaseMs, local?.providerId ?? null, local?.modelId ?? null, local?.kind ?? null])
+    [randomUUID(), leaseMs, worker?.providerId ?? null, worker?.modelId ?? null, worker?.kind ?? null, recovery])
     return job ?? null
   })
 }
@@ -99,25 +114,66 @@ export function claimGenerationJob(leaseMs = 30_000): Promise<ClaimedJob | null>
 }
 
 export function claimLocalGenerationJob(kind: ClaimedJob['kind'], providerId: string, modelId: string, leaseMs = 30_000): Promise<ClaimedJob | null> {
-  return claimJob(leaseMs, { kind, providerId, modelId })
+  return claimJob(leaseMs, { kind, providerId, modelId }, 'local')
 }
 
-export async function recordGenerationSubmission(lease: JobLease, externalTaskId: string): Promise<void> {
+export function claimProviderGenerationJob(worker: GenerationWorkerTarget, leaseMs: number): Promise<ClaimedJob | null> {
+  return claimJob(leaseMs, worker, 'receipt')
+}
+
+export async function renewProviderSubmissionLease(lease: JobLease, leaseMs: number): Promise<void> {
+  await transaction(async (client) => {
+    const result = await client.query(`
+      UPDATE manju_domain.generation_jobs SET lease_expires_at = clock_timestamp() + ($4::double precision * interval '1 millisecond')
+      WHERE project_id = $1 AND id = $2 AND lease_token = $3 AND state = 'running'
+        AND lease_expires_at > clock_timestamp() AND external_task_id IS NULL`,
+    [lease.projectId, lease.jobId, lease.leaseToken, leaseMs])
+    if (!result.rowCount) throw new HttpError(409, '外部生成任务租约已失效。')
+  })
+}
+
+export async function recordGenerationSubmission(lease: JobLease, externalTaskId: string, pollWindowMs?: number): Promise<void> {
   checkJobKey(lease)
   checkLeaseToken(lease.leaseToken)
   if (typeof externalTaskId !== 'string' || !externalTaskId.trim() || /[\0\uD800-\uDFFF]/u.test(externalTaskId)) {
     throw new HttpError(400, '外部生成任务编号无效。')
   }
+  if (pollWindowMs !== undefined && (!Number.isSafeInteger(pollWindowMs) || pollWindowMs <= 0)) {
+    throw new HttpError(400, '外部生成任务的查询时长无效。')
+  }
 
   await transaction(async (client) => {
     await lockJob(client, lease)
     const result = await client.query(`
-      UPDATE manju_domain.generation_jobs SET external_task_id = $4
+      UPDATE manju_domain.generation_jobs SET external_task_id = $4,
+        provider_poll_until = COALESCE(provider_poll_until, clock_timestamp() + ($5::double precision * interval '1 millisecond'))
       WHERE project_id = $1 AND id = $2 AND lease_token = $3 AND state = 'running'
         AND lease_expires_at > clock_timestamp()
         AND (external_task_id IS NULL OR external_task_id = $4)`,
-    [lease.projectId, lease.jobId, lease.leaseToken, externalTaskId])
+    [lease.projectId, lease.jobId, lease.leaseToken, externalTaskId, pollWindowMs ?? null])
     if (!result.rowCount) throw new HttpError(409, '生成任务租约已失效，或外部任务编号已固定。')
+  })
+}
+
+export async function deferProviderPolling(lease: JobLease, delayMs: number): Promise<void> {
+  await transaction(async (client) => {
+    const result = await client.query(`
+      UPDATE manju_domain.generation_jobs SET lease_expires_at = clock_timestamp() + ($4::double precision * interval '1 millisecond')
+      WHERE project_id = $1 AND id = $2 AND lease_token = $3 AND state = 'running'
+        AND lease_expires_at > clock_timestamp() AND provider_poll_until IS NOT NULL`,
+    [lease.projectId, lease.jobId, lease.leaseToken, delayMs])
+    if (!result.rowCount) throw new HttpError(409, '外部生成任务租约已失效。')
+  })
+}
+
+export async function markProviderGenerationUncertain(lease: JobLease): Promise<void> {
+  await transaction(async (client) => {
+    const result = await client.query(`
+      UPDATE manju_domain.generation_jobs SET state = 'uncertain', lease_token = NULL, lease_expires_at = NULL,
+        provider_poll_until = NULL
+      WHERE project_id = $1 AND id = $2 AND lease_token = $3 AND state = 'running'
+        AND lease_expires_at > clock_timestamp()`, [lease.projectId, lease.jobId, lease.leaseToken])
+    if (!result.rowCount) throw new HttpError(409, '外部生成任务租约已失效。')
   })
 }
 
@@ -178,29 +234,30 @@ export async function finishGenerationJob(lease: JobLease, outcome: JobOutcome, 
   await settleJob(lease, outcome, lease.leaseToken, writeResult)
 }
 
-export async function recoverExpiredGenerationJobs(): Promise<number> {
+export async function recoverExpiredGenerationJobs(resumeProviderPolling = false): Promise<number> {
   return transaction(async (client) => {
     const recovered = await client.query(`
       WITH expired AS (
         SELECT job.project_id, job.id FROM manju_domain.generation_jobs job
         WHERE job.state = 'running' AND job.lease_expires_at <= now()
           AND NOT EXISTS (${knownLocalApprovalQuery})
+          AND ($1::boolean = false OR job.provider_poll_until IS NULL OR job.provider_poll_until <= now())
         FOR UPDATE OF job SKIP LOCKED
       )
       UPDATE manju_domain.generation_jobs AS job
       SET state = 'uncertain', lease_token = NULL, lease_expires_at = NULL
       FROM expired
-      WHERE job.project_id = expired.project_id AND job.id = expired.id`)
+      WHERE job.project_id = expired.project_id AND job.id = expired.id`, [resumeProviderPolling])
     return recovered.rowCount ?? 0
   })
 }
 
-export function startGenerationRecovery(): () => Promise<void> {
+export function startGenerationRecovery(resumeProviderPolling = false): () => Promise<void> {
   let active: Promise<void> | undefined
   let warningLogged = false
   function sweep() {
     if (active) return
-    active = recoverExpiredGenerationJobs().then(() => { warningLogged = false }).catch(() => {
+    active = recoverExpiredGenerationJobs(resumeProviderPolling).then(() => { warningLogged = false }).catch(() => {
       if (!warningLogged) console.warn('生成任务状态暂未恢复，稍后重试。')
       warningLogged = true
     }).finally(() => { active = undefined })

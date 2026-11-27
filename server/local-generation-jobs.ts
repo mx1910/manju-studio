@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { ImageEditRegion, ShotManifest, ShotVideoSource } from '../shared/domain.ts'
 import { pool } from './db.ts'
 import { saveGeneratedVideo } from './generated-video.ts'
+import { loadApprovedGeneration, writeGenerationCandidate } from './generation-artifacts.ts'
 import { claimLocalGenerationJob, finishGenerationJob, recordGenerationSubmission } from './generation-worker.ts'
 import type { ClaimedJob } from './generation-worker.ts'
 import { HttpError } from './http.ts'
@@ -11,7 +12,6 @@ import { renderLocalImageRegion } from './local-image-region.ts'
 import { isLocalVideoAvailable, localVideoModelId, localVideoProviderId, renderLocalVideo } from './local-video-provider.ts'
 import { prepareImage, saveGeneratedImage } from './media.ts'
 import { localImageEditModelId } from './shot-image-edits.ts'
-import { verifyShotManifestHash } from './shot-manifest.ts'
 import { readPinnedVideoSource } from './video-source.ts'
 
 const pollIntervalMs = 750
@@ -24,23 +24,6 @@ interface LocalWorker {
   modelId: string
   leaseMs: number
   render: (job: ClaimedJob, manifest: ShotManifest) => Promise<LocalResult>
-}
-
-async function loadManifest(job: ClaimedJob, worker: LocalWorker): Promise<ShotManifest | undefined> {
-  const { rows: [row] } = await pool.query<{ snapshot: ShotManifest; sha256: string }>(`
-    SELECT manifest.snapshot, manifest.sha256
-    FROM manju_domain.generation_manifests manifest
-    JOIN manju_domain.generation_job_approvals approval
-      ON approval.project_id = manifest.project_id AND approval.job_id = $5
-      AND approval.manifest_sha256 = manifest.sha256 AND approval.provider_id = $6 AND approval.model_id = $7
-    WHERE (manifest.project_id, manifest.episode_id, manifest.shot_id, manifest.id) = ($1, $2, $3, $4)
-      AND manifest.snapshot_version = 1
-  `, [job.projectId, job.episodeId, job.shotId, job.manifestId, job.jobId, worker.providerId, worker.modelId])
-  if (!row || row.snapshot.id !== job.manifestId || row.snapshot.projectId !== job.projectId
-    || row.snapshot.episodeId !== job.episodeId || row.snapshot.shot.id !== job.shotId
-    || row.snapshot.generation?.kind !== worker.kind
-    || !verifyShotManifestHash(row.snapshot, row.sha256)) return undefined
-  return row.snapshot
 }
 
 async function renderImageJob(job: ClaimedJob, manifest: ShotManifest): Promise<LocalResult> {
@@ -117,12 +100,12 @@ async function executeNext(worker: LocalWorker): Promise<boolean> {
     await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'recovery_limit' })
     return true
   }
-  const manifest = await loadManifest(job, worker)
-  if (!manifest) {
+  const approved = await loadApprovedGeneration(job, worker)
+  if (!approved) {
     await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'invalid_plan' })
     return true
   }
-  const output = await worker.render(job, manifest).catch(() => undefined)
+  const output = await worker.render(job, approved.manifest).catch(() => undefined)
   if (!output || (job.externalTaskId && job.externalTaskId !== output.taskId)) {
     await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'execution_failed' })
     return true
@@ -131,10 +114,7 @@ async function executeNext(worker: LocalWorker): Promise<boolean> {
   if (!job.externalTaskId) await recordGenerationSubmission(job, output.taskId)
   await finishGenerationJob(job, { state: 'succeeded', actualUnits: 0 }, async (client) => {
     const mediaId = await output.save(client, job.projectId)
-    await client.query(`
-      INSERT INTO manju_domain.shot_candidates (project_id, episode_id, shot_id, id, job_id, kind, media_id, source_image_id)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-    `, [job.projectId, job.episodeId, job.shotId, randomUUID(), job.jobId, job.kind, mediaId, output.sourceImageId ?? null])
+    await writeGenerationCandidate(client, job, mediaId, output.sourceImageId)
   })
   return true
 }

@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
+import { startAgnesGenerationJobs } from './agnes-generation-jobs.ts'
+import { agnesMediaRouter } from './agnes-media.ts'
 import { authRouter, requireUser } from './auth.ts'
 import { migrate, pool } from './db.ts'
 import { startGenerationRecovery } from './generation-worker.ts'
@@ -34,6 +36,7 @@ app.get('/api/health', async (_req, res) => {
 })
 app.use('/api/auth', authRouter)
 app.get('/api/config', requireUser, (_req, res) => { res.json({ textProvider }) })
+app.use('/api/provider-media/agnes', agnesMediaRouter)
 app.use('/api/projects', requireUser, projectRouter)
 app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
 app.use(handleError)
@@ -52,7 +55,8 @@ await migrate()
 await enqueueExistingImages()
 const stopTransfers = mediaStorage ? startMediaTransfers(mediaStorage) : null
 const stopLocalGeneration = startLocalGenerationJobs()
-const stopGenerationRecovery = startGenerationRecovery()
+const stopAgnesGeneration = startAgnesGenerationJobs()
+const stopGenerationRecovery = startGenerationRecovery(Boolean(stopAgnesGeneration))
 const server = app.listen(port, host, () => console.log(`片场工作台已启动 http://${host}:${port}`))
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -60,7 +64,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (stopping) return
     stopping = true
     server.close(async () => {
-      await Promise.all([stopLocalGeneration(), stopGenerationRecovery(), stopTransfers?.()])
+      await Promise.all([stopLocalGeneration(), stopAgnesGeneration?.(), stopGenerationRecovery(), stopTransfers?.()])
       mediaStorage?.close()
       await pool.end()
     })

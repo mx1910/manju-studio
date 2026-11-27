@@ -22,7 +22,7 @@ npm.cmd start
 
 如果反向代理负责 HTTPS，设置 `MANJU_PUBLIC_ORIGIN` 为实际站点的 HTTPS 源地址。它用于浏览器写入来源校验和安全会话 Cookie。
 
-数据库、DeepSeek 和 S3 的服务端凭据支持环境变量或同名加 `_FILE` 的挂载文件。每项选择一种配置。凭据文件放在部署的私有挂载目录或本机 `.local` 下，Vite 开发服务仅绑定回环地址。
+数据库、DeepSeek、Agnes 和 S3 的服务端凭据支持环境变量或同名加 `_FILE` 的挂载文件。每项选择一种配置。凭据文件放在部署的私有挂载目录或本机 `.local` 下，Vite 开发服务仅绑定回环地址。
 
 Agent 工具由服务端代码登记，当前开放剧本、交接产物和已批准资产的限定读取。服务端根据任务租约和当前工作区角色校验每次调用。共享服务没有第三方插件加载入口。[Agent 交接与工具权限](server/model/README.md#多-agent-交接)
 
@@ -68,6 +68,28 @@ node .\scripts\check-three-shots.mjs http://127.0.0.1:5173
 应用的接口与浏览器验证均得到 1、2、1 的镜头版本。完整剧本原文和台词逐字保留，第 1、3 镜图片的 SHA-256 保持一致。
 
 另在隔离环境运行了固定版本 Toonflow 的原始生成路由、状态路由、任务执行与节点生成逻辑。测试夹具负责提供本地图片和保存画布，重做只更新了第 2 镜节点。其余节点、连线、视口和原有图片保持一致。这次验证覆盖上述源码模块，完整 Toonflow 应用联调待后续进行。[Toonflow 节点生成逻辑](https://github.com/HBAI-Ltd/Toonflow-app/blob/0f6ecd9675e199f763c38fa6f2d638f5c40ef278/packages/nodeShared/src/useNodeGeneration.ts#L89-L151)
+
+## Agnes 分镜图与短片
+
+在服务端设置 `MANJU_AGNES_API_KEY` 或 `MANJU_AGNES_API_KEY_FILE`，并按 `.env.example` 给想开放的模型填写正整数生成额度。重启后可在导演工作室的图片或视频预检选择对应模型。图片按张预留，视频按秒预留。系统按确认时的内部额度结算可用候选，已报告失败的任务释放预留。Agnes 的试用和实际供应商费用独立计算，以 Agnes 账户账单为准。[Agnes 控制台](https://platform.agnes-ai.com/) · [Agnes 定价和账单规则](https://wiki.agnes-ai.com/en/docs/pricing)
+
+运营人员可在服务端给已注册的账户发放生成额度，以便分批开放使用。命令中的邮箱和额度替换为实际值。
+
+```powershell
+npm.cmd run grant:generation-units -- creator@example.com 100
+```
+
+图片模式使用 Image 2.5 Flash 的 1K 输出，可带最多三张锁定的 PNG 或 JPEG 参考图，合计 5 MiB。短片模式可用 Video 2.5 Flash 或 Video 2.5，当前开放 720P、4 至 12 秒，支持文字、一个固定首帧或最多五张参考图。[图片模型](https://wiki.agnes-ai.com/en/docs/agnes-image-25-flash) · [视频模型](https://wiki.agnes-ai.com/en/docs/agnes-video-25) · [Flash 视频模型](https://wiki.agnes-ai.com/en/docs/agnes-video-25-flash)
+
+使用视频首帧或参考图时，设置 `MANJU_AGNES_MEDIA_ORIGIN` 为和 `MANJU_PUBLIC_ORIGIN` 一致的公开 HTTPS 地址，让 Agnes 能访问 `/api/provider-media/agnes/` 下的限时签名图。反向代理的访问日志应省略这条路径的查询参数。签名绑定已确认的任务及图片内容。首次部署可先使用文生视频，或在提供 HTTPS 地址后开放视频参考素材。
+
+视频收到任务编号后会在查询窗口内恢复查询。提交超时且供应商任务状态不明时，工作台保留预留并显示待核对，避免重复提交。Agnes 实际接口联调待凭据和验收安排确定后进行。
+
+运营人员在 Agnes 侧确认任务已结束且没有可取回的结果后，可凭项目及任务编号，在服务端关闭待核对任务并释放该账户的预留额度。
+
+```powershell
+npm.cmd run close:agnes-job -- PROJECT_UUID JOB_UUID --vendor-checked
+```
 
 ## DeepSeek 文本联调配置
 

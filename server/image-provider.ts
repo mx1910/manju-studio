@@ -1,5 +1,7 @@
 import type { ProjectMedia, ShotGenerationReference, ShotImagePlan, ShotManifest } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
+import { agnesConfig, agnesProviderId } from './agnes.ts'
+import { agnesImageModel } from './agnes-image-provider.ts'
 import { localImageProvider } from './local-image-provider.ts'
 
 type Reference = ShotGenerationReference
@@ -36,10 +38,13 @@ export interface ImageProvider {
   cancel?(taskId: string, signal: AbortSignal): Promise<void>
 }
 
-// Register chosen adapters here after their credentials and model configuration are available.
-const imageProviders: readonly ImageProvider[] = [localImageProvider]
+type ImageCatalog = Pick<ImageProvider, 'id' | 'name' | 'models'>
+const imageProviders: ImageCatalog[] = [localImageProvider]
+if (agnesConfig?.imageUnits !== undefined) {
+  imageProviders.push({ id: agnesProviderId, name: 'Agnes', models: [agnesImageModel] })
+}
 
-export function imageModelOptions(input: Requirements, providers: readonly ImageProvider[] = imageProviders): ShotImagePlan['models'] {
+export function imageModelOptions(input: Requirements, providers: readonly ImageCatalog[] = imageProviders): ShotImagePlan['models'] {
   const totalBytes = input.references.reduce((sum, reference) => sum + reference.size, 0)
   return providers.flatMap((provider) => provider.models.map((model) => {
     const incompatibilities: string[] = []

@@ -68,9 +68,9 @@ const viewLabels: Record<AssetReferenceView['view'], string> = {
   front: '正面', side: '侧面', 'three-quarter': '四分之三侧面', back: '背面',
   overview: '全景', detail: '细节', other: '其他',
 }
-const maxPolls = 60
+const jobTrackingMs = 35 * 60_000
 let pollTimer: number | undefined
-let remainingPolls = 0
+let pollingStartedAt = 0
 let jobRequestVersion = 0
 
 onMounted(loadLatestJob)
@@ -108,8 +108,10 @@ async function readExactJob(jobId: string) {
 function scheduleJobPoll() {
   clearTimeout(pollTimer)
   const state = latestJob.value?.state
-  if (!request.signal.aborted && !cancelling.value && remainingPolls > 0 && (state === 'queued' || state === 'running')) {
-    pollTimer = window.setTimeout(pollJob, 2000)
+  const elapsed = Date.now() - pollingStartedAt
+  if (!request.signal.aborted && !cancelling.value && pollingStartedAt && elapsed < jobTrackingMs
+    && (state === 'queued' || state === 'running')) {
+    pollTimer = window.setTimeout(pollJob, elapsed < 120_000 ? 2_000 : 8_000)
   }
 }
 
@@ -117,7 +119,6 @@ async function pollJob() {
   const job = latestJob.value
   if (!job || request.signal.aborted) return
   const version = jobRequestVersion
-  remainingPolls -= 1
   try {
     const updated = await readExactJob(job.id)
     if (version !== jobRequestVersion || request.signal.aborted) return
@@ -125,7 +126,7 @@ async function pollJob() {
     jobError.value = ''
   } catch (cause) {
     if (version !== jobRequestVersion || request.signal.aborted) return
-    if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) remainingPolls = 0
+    if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) pollingStartedAt = 0
     jobError.value = `暂时无法更新${outputLabel}任务状态。`
   } finally {
     if (version === jobRequestVersion) scheduleJobPoll()
@@ -143,7 +144,7 @@ async function loadLatestJob() {
     if (version !== jobRequestVersion || request.signal.aborted) return
     latestJob.value = jobs.find(belongsToManifest)
     jobError.value = ''
-    remainingPolls = maxPolls
+    pollingStartedAt = Date.now()
   } catch {
     if (version === jobRequestVersion && !request.signal.aborted) jobError.value = `暂时无法读取${outputLabel}任务。`
   } finally {
@@ -243,7 +244,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
     jobRequestVersion += 1
     latestJob.value = job
     jobError.value = ''
-    remainingPolls = maxPolls
+    pollingStartedAt = Date.now()
     scheduleJobPoll()
   } catch (cause) {
     if (!request.signal.aborted) error.value = cause instanceof ApiError ? cause.message : '暂时无法确认生成任务，请重试。'

@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type { ShotImagePlan, ShotManifest, ShotVideoPlan, User } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
+import { agnesVideoModelOptions } from './agnes-video-provider.ts'
 import { pool } from './db.ts'
 import { submitConfirmedGenerationJob } from './generation-jobs.ts'
 import { readGenerationReferences } from './generation-references.ts'
@@ -77,12 +78,12 @@ async function readGenerationPlan(
   return {
     ...common, durationSeconds,
     ...(sourceImage ? { sourceImage } : {}),
-    models: isLocalVideoAvailable() ? [{
+    models: [...(isLocalVideoAvailable() ? [{
       providerId: localVideoProviderId, providerName: '本地预览', modelId: localVideoModelId,
       modelName: sourceImage ? '本地首帧演示短片' : '本地演示短片',
       incompatibilities: supportedDuration ? [] : [`本地演示短片支持 1 至 ${maxLocalVideoSeconds} 秒。`],
       estimatedUnits: supportedDuration ? 0 : null,
-    }] : [],
+    }] : []), ...agnesVideoModelOptions({ aspect, seed, durationSeconds, references, sourceImage })],
   }
 }
 

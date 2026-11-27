@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-type SecretName = 'MANJU_DATABASE_URL' | 'DEEPSEEK_API_KEY' | 'MANJU_S3_ACCESS_KEY_ID' | 'MANJU_S3_SECRET_ACCESS_KEY'
+type SecretName = 'MANJU_DATABASE_URL' | 'DEEPSEEK_API_KEY' | 'MANJU_AGNES_API_KEY' | 'MANJU_S3_ACCESS_KEY_ID' | 'MANJU_S3_SECRET_ACCESS_KEY'
 
 export function readServerSecret(name: SecretName): string | undefined {
   const direct = process.env[name]?.trim()

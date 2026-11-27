@@ -1,0 +1,215 @@
+import { createHash } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
+import type { ShotGenerationReference, ShotManifest } from '../shared/domain.ts'
+import { agnesImageModel, generateAgnesImage } from './agnes-image-provider.ts'
+import { signedAgnesMediaUrl } from './agnes-media.ts'
+import {
+  agnesVideoModelOptions, agnesVideoReferences, downloadAgnesVideo, readAgnesVideoStatus, submitAgnesVideo,
+} from './agnes-video-provider.ts'
+import { AgnesHttpError, AgnesOutputError, agnesConfig, agnesProviderId, agnesVideoFlashModelId, agnesVideoModelId, agnesVideoPollWindowMs } from './agnes.ts'
+import { pool } from './db.ts'
+import { saveGeneratedVideo } from './generated-video.ts'
+import { loadApprovedGeneration, writeGenerationCandidate } from './generation-artifacts.ts'
+import { readGenerationReferences } from './generation-references.ts'
+import {
+  claimProviderGenerationJob, deferProviderPolling, finishGenerationJob, markProviderGenerationUncertain,
+  recordGenerationSubmission, renewProviderSubmissionLease,
+} from './generation-worker.ts'
+import type { ClaimedJob, GenerationWorkerTarget } from './generation-worker.ts'
+import { HttpError } from './http.ts'
+import { imageModelOptions } from './image-provider.ts'
+import { prepareImage, saveGeneratedImage } from './media.ts'
+import { readPinnedVideoSource } from './video-source.ts'
+
+const imageRequestMs = 180_000
+const videoRequestMs = 20_000
+const imageLeaseMs = imageRequestMs + 30_000
+const videoLeaseMs = 65_000
+const refusedSubmissionStatuses = new Set([400, 401, 402, 403, 413, 415, 422, 429])
+type ApprovedManifest = ShotManifest & {
+  generation: NonNullable<ShotManifest['generation']>
+  referenceMedia: NonNullable<ShotManifest['referenceMedia']>
+}
+
+function isApprovedManifest(manifest: ShotManifest, job: ClaimedJob): manifest is ApprovedManifest {
+  return manifest.generation?.scope.mode === 'full_shot' && manifest.generation.scope.shotId === job.shotId
+    && Array.isArray(manifest.referenceMedia)
+}
+
+async function lockedImageBytes(projectId: string, references: readonly ShotGenerationReference[]) {
+  if (!references.length) return []
+  const { rows } = await pool.query<{ id: string; mime: string; content: Buffer }>(`
+    SELECT id, mime, content FROM public.project_media
+    WHERE project_id = $1 AND id = ANY($2::uuid[])
+  `, [projectId, references.map(({ mediaId }) => mediaId)])
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  return references.map((pin) => {
+    const row = byId.get(pin.mediaId)
+    if (!row || row.mime !== pin.mime || row.content.length !== pin.size
+      || createHash('sha256').update(row.content).digest('hex') !== pin.sha256) {
+      throw new HttpError(422, 'Agnes 图片参考素材无法校验。')
+    }
+    return { ...pin, bytes: row.content }
+  })
+}
+
+function failBeforeSubmission(job: ClaimedJob) {
+  return finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'invalid_plan' })
+}
+
+async function handleSubmissionError(job: ClaimedJob, error: unknown) {
+  if (error instanceof AgnesHttpError && refusedSubmissionStatuses.has(error.status)) {
+    await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'execution_failed' })
+    return
+  }
+  // Without a receipt a timed-out submission might have run. The application never sends it again automatically.
+  await markProviderGenerationUncertain(job)
+}
+
+async function executeImage(job: ClaimedJob, manifest: ApprovedManifest, reservedUnits: number) {
+  let locked: Awaited<ReturnType<typeof lockedImageBytes>>
+  try {
+    const references = await readGenerationReferences(pool, manifest, manifest.referenceMedia)
+    const option = imageModelOptions({ ...manifest.generation.parameters, references })
+      .find(({ providerId, modelId }) => providerId === agnesProviderId && modelId === agnesImageModel.id)
+    if (option?.estimatedUnits !== reservedUnits) return failBeforeSubmission(job)
+    locked = await lockedImageBytes(job.projectId, references)
+  } catch (error) {
+    if (error instanceof HttpError) return failBeforeSubmission(job)
+    throw error
+  }
+  await renewProviderSubmissionLease(job, imageLeaseMs)
+  let image: ReturnType<typeof prepareImage>
+  try {
+    const result = await generateAgnesImage({
+      requestId: job.jobId, modelId: agnesImageModel.id, manifest, references: locked,
+    }, AbortSignal.timeout(imageRequestMs))
+    const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[result.mime]
+    image = prepareImage(`shot-${job.shotId}-agnes.${extension}`, result.bytes)
+    if (image.metadata.mime !== result.mime) throw new Error('Agnes image result format differs from its metadata.')
+  } catch (error) {
+    return handleSubmissionError(job, error)
+  }
+  const saveResult = () => finishGenerationJob(job, { state: 'succeeded', actualUnits: reservedUnits }, async (client) => {
+    await saveGeneratedImage(client, job.projectId, image)
+    await writeGenerationCandidate(client, job, image.metadata.id)
+  })
+  try {
+    await saveResult()
+  } catch (error) {
+    if (error instanceof HttpError) throw error
+    // The image API is synchronous. Reattempt persistence using the same bytes and lease, with no new provider request.
+    await wait(500)
+    await saveResult()
+  }
+}
+
+async function submitVideo(job: ClaimedJob, manifest: ApprovedManifest, modelId: string, reservedUnits: number) {
+  let firstFrameUrl: string | undefined
+  let referenceUrls: { mediaId: string; url: string }[]
+  try {
+    const { sourceImage, parameters } = manifest.generation
+    const references = await readGenerationReferences(pool, manifest, manifest.referenceMedia)
+    const requirements = { ...parameters, sourceImage, references }
+    const option = agnesVideoModelOptions(requirements).find((model) => model.modelId === modelId)
+    if (option?.estimatedUnits !== reservedUnits) return failBeforeSubmission(job)
+    if (sourceImage) {
+      await readPinnedVideoSource(pool, manifest, sourceImage, false)
+      firstFrameUrl = signedAgnesMediaUrl(job, sourceImage)
+    }
+    referenceUrls = agnesVideoReferences(requirements).map((pin) => ({ mediaId: pin.mediaId, url: signedAgnesMediaUrl(job, pin) }))
+  } catch (error) {
+    if (error instanceof HttpError) return failBeforeSubmission(job)
+    throw error
+  }
+  await renewProviderSubmissionLease(job, videoLeaseMs)
+  let receipt: { taskId: string }
+  try {
+    receipt = await submitAgnesVideo({ modelId, manifest, firstFrameUrl, references: referenceUrls }, AbortSignal.timeout(videoRequestMs))
+  } catch (error) {
+    return handleSubmissionError(job, error)
+  }
+  await recordGenerationSubmission(job, receipt.taskId, agnesVideoPollWindowMs)
+  await deferProviderPolling(job, 2_000)
+}
+
+async function pollVideo(job: ClaimedJob, manifest: ShotManifest, modelId: string, taskId: string, reservedUnits: number) {
+  let bytes: Buffer
+  try {
+    const status = await readAgnesVideoStatus(modelId, taskId, AbortSignal.timeout(videoRequestMs))
+    if (status.state === 'pending') return deferProviderPolling(job, 2_000)
+    if (status.state === 'failed') {
+      // App generation units cover usable output. Supplier charges are tracked on the Agnes account separately.
+      return finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'execution_failed' })
+    }
+    bytes = await downloadAgnesVideo(status.url, AbortSignal.timeout(videoRequestMs))
+  } catch (error) {
+    if (error instanceof AgnesOutputError) return markProviderGenerationUncertain(job)
+    return deferProviderPolling(job, 15_000)
+  }
+  await finishGenerationJob(job, { state: 'succeeded', actualUnits: reservedUnits }, async (client) => {
+    const mediaId = await saveGeneratedVideo(client, job.projectId, bytes)
+    await writeGenerationCandidate(client, job, mediaId, manifest.generation?.sourceImage?.candidateId)
+  })
+}
+
+async function executeNext(worker: GenerationWorkerTarget): Promise<boolean> {
+  const job = await claimProviderGenerationJob(worker, worker.kind === 'image' ? imageLeaseMs : videoLeaseMs)
+  if (!job) return false
+  const approved = await loadApprovedGeneration(job, worker)
+  if (!approved || !isApprovedManifest(approved.manifest, job)) {
+    if (job.externalTaskId) await markProviderGenerationUncertain(job)
+    else await failBeforeSubmission(job)
+    return true
+  }
+  const { manifest, reservedUnits } = approved
+  if (worker.kind === 'image') await executeImage(job, manifest, reservedUnits)
+  else if (job.externalTaskId) await pollVideo(job, manifest, worker.modelId, job.externalTaskId, reservedUnits)
+  else await submitVideo(job, manifest, worker.modelId, reservedUnits)
+  return true
+}
+
+function startWorker(kind: GenerationWorkerTarget['kind'], modelId: string): () => Promise<void> {
+  let stopping = false
+  let warningLogged = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let active: Promise<void> | undefined
+  const worker = { kind, modelId, providerId: agnesProviderId }
+
+  async function tick() {
+    let delay = 1_000
+    try {
+      if (await executeNext(worker)) delay = 0
+      warningLogged = false
+    } catch (error) {
+      if (!(error instanceof HttpError && error.status === 409)) {
+        if (!warningLogged) console.warn('Agnes 生成任务暂不可处理，稍后重新检查。')
+        warningLogged = true
+      }
+    }
+    schedule(delay)
+  }
+
+  function schedule(delay: number) {
+    if (stopping) return
+    timer = setTimeout(() => { active = tick() }, delay)
+    timer.unref()
+  }
+
+  schedule(0)
+  return async () => {
+    stopping = true
+    if (timer) clearTimeout(timer)
+    await active
+  }
+}
+
+export function startAgnesGenerationJobs(): (() => Promise<void>) | null {
+  if (!agnesConfig) return null
+  const stopWorkers = [
+    startWorker('image', agnesImageModel.id),
+    startWorker('video', agnesVideoFlashModelId),
+    startWorker('video', agnesVideoModelId),
+  ]
+  return async () => { await Promise.all(stopWorkers.map((stop) => stop())) }
+}
