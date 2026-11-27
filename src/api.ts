@@ -7,8 +7,18 @@ export class ApiError extends Error {
   }
 }
 
+export class ApiConnectionError extends Error {}
+
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, options)
+  let response: Response
+  try {
+    response = await fetch(`/api${path}`, options)
+  } catch (cause) {
+    if (cause instanceof TypeError && !options?.signal?.aborted) {
+      throw new ApiConnectionError('连接工作台失败，请重试。', { cause })
+    }
+    throw cause
+  }
   if (response.status === 204) return undefined as T
   if (!response.ok) {
     const detail: { error?: string } | null = await response.json().catch(() => null)

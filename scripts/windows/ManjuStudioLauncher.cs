@@ -51,7 +51,9 @@ internal static class ManjuStudioLauncher
                 {
                     session.Start(CancellationToken.None, session.WriteLog);
                     while (!File.Exists(session.StopRequest) && session.ServerIsRunning) Thread.Sleep(200);
-                    return File.Exists(session.StopRequest) ? 0 : 1;
+                    bool requested = File.Exists(session.StopRequest);
+                    session.WriteLog(requested ? "收到本地测试停止请求。" : "片场工作台服务意外退出。");
+                    return requested ? 0 : 1;
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -83,14 +85,18 @@ internal static class ManjuStudioLauncher
         {
             string status = File.ReadAllText(Path.Combine(dataDirectory, "session.json"));
             Match pid = Regex.Match(status, "\"pid\"\\s*:\\s*([0-9]+)");
+            Match nodePid = Regex.Match(status, "\"nodePid\"\\s*:\\s*([0-9]+)");
             Match url = Regex.Match(status, "\"url\"\\s*:\\s*\"(http://127\\.0\\.0\\.1:[0-9]{1,5}/)\"");
             int processId;
+            int backendId;
             Uri address;
             if (!pid.Success || !url.Success || !Int32.TryParse(pid.Groups[1].Value, out processId)
+                || !nodePid.Success || !Int32.TryParse(nodePid.Groups[1].Value, out backendId)
                 || !Uri.TryCreate(url.Groups[1].Value, UriKind.Absolute, out address)) return false;
             using (Process running = Process.GetProcessById(processId))
+            using (Process backend = Process.GetProcessById(backendId))
             {
-                if (running.HasExited || !StudioSession.CheckHealth(address.AbsoluteUri)) return false;
+                if (running.HasExited || backend.HasExited || !StudioSession.CheckHealth(address.AbsoluteUri)) return false;
             }
             OpenWorkspace(address.AbsoluteUri, dataDirectory);
             return true;
@@ -127,10 +133,15 @@ internal static class ManjuStudioLauncher
         private readonly Label status;
         private readonly Button open;
         private readonly Button exit;
+        private readonly ToolStripMenuItem trayOpen;
+        private readonly ContextMenuStrip trayMenu;
+        private readonly NotifyIcon tray;
         private readonly System.Windows.Forms.Timer monitor;
         private Task startup;
+        private Task shutdown;
         private bool stopping;
         private bool closeAllowed;
+        private bool trayHintShown;
 
         internal StudioWindow(StudioSession session, bool openBrowser)
         {
@@ -152,7 +163,7 @@ internal static class ManjuStudioLauncher
             exit = new Button { Text = "退出片场", Location = new Point(334, 122), Size = new Size(122, 32) };
             var logs = new Button { Text = "打开数据目录", Location = new Point(156, 122), Size = new Size(137, 32) };
             open.Click += delegate { OpenBrowser(); };
-            exit.Click += delegate { Close(); };
+            exit.Click += delegate { ExitStudio(); };
             logs.Click += delegate
             {
                 try { using (Process.Start(new ProcessStartInfo(session.DataDirectory) { UseShellExecute = true })) { } }
@@ -160,16 +171,32 @@ internal static class ManjuStudioLauncher
             };
             Controls.AddRange(new Control[] { heading, status, open, logs, exit });
 
+            trayOpen = new ToolStripMenuItem("打开工作台", null, delegate { OpenBrowser(); }) { Enabled = false };
+            trayMenu = new ContextMenuStrip();
+            trayMenu.Items.Add(trayOpen);
+            trayMenu.Items.Add("显示片场控制窗口", null, delegate { ShowController(); });
+            trayMenu.Items.Add("退出片场", null, delegate { ExitStudio(); });
+            tray = new NotifyIcon
+            {
+                Text = ProductName,
+                Icon = applicationIcon ?? SystemIcons.Application,
+                ContextMenuStrip = trayMenu,
+                Visible = true
+            };
+            tray.DoubleClick += delegate { ShowController(); };
+
             monitor = new System.Windows.Forms.Timer { Interval = 2000 };
             monitor.Tick += delegate
             {
                 if (session.ServerIsRunning) return;
                 monitor.Stop();
-                open.Enabled = false;
+                open.Enabled = trayOpen.Enabled = false;
+                session.WriteLog("片场工作台服务意外退出。");
                 status.Text = "工作台服务已退出。请查看数据目录中的 studio.log，然后重启片场。";
+                ShowController();
             };
             Shown += StartStudio;
-            FormClosing += StopStudio;
+            FormClosing += OnControllerClosing;
         }
 
         private async void StartStudio(object sender, EventArgs args)
@@ -179,8 +206,8 @@ internal static class ManjuStudioLauncher
             {
                 await startup;
                 if (stopping) return;
-                open.Enabled = true;
-                status.Text = "工作台已启动。关闭此窗口会停止工作台。";
+                open.Enabled = trayOpen.Enabled = true;
+                status.Text = "工作台已启动。关闭此窗口后，片场会在通知区域继续运行。";
                 monitor.Start();
                 if (openBrowser) OpenBrowser();
             }
@@ -188,7 +215,11 @@ internal static class ManjuStudioLauncher
             catch (Exception error)
             {
                 session.WriteLog(error.Message);
-                if (!stopping) status.Text = error.Message;
+                if (!stopping)
+                {
+                    status.Text = error.Message;
+                    ShowController();
+                }
             }
         }
 
@@ -204,30 +235,68 @@ internal static class ManjuStudioLauncher
             catch (Exception) { status.Text = "未能打开浏览器。可在浏览器打开 " + session.Url; }
         }
 
-        private async void StopStudio(object sender, FormClosingEventArgs args)
+        private void ShowController()
+        {
+            if (stopping) return;
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        private void OnControllerClosing(object sender, FormClosingEventArgs args)
         {
             if (closeAllowed) return;
-            args.Cancel = true;
-            if (stopping) return;
-            stopping = true;
-            open.Enabled = exit.Enabled = false;
-            monitor.Stop();
-            startupCancellation.Cancel();
-            status.Text = "正在保存并停止工作台…";
-            if (startup != null)
+            if (args.CloseReason == CloseReason.UserClosing)
             {
-                try { await startup; }
-                catch (Exception) { }
+                args.Cancel = true;
+                if (stopping) return;
+                Hide();
+                if (trayHintShown) return;
+                trayHintShown = true;
+                tray.ShowBalloonTip(4000, "片场仍在运行", "在通知区域双击片场图标可恢复窗口。要停止工作台，请选择「退出片场」。", ToolTipIcon.Info);
+                return;
             }
-            await Task.Run((Action)session.Stop);
+
+            BeginShutdown(args.CloseReason == CloseReason.WindowsShutDown
+                ? "Windows 正在关闭，停止片场。" : "Windows 请求关闭片场进程。").GetAwaiter().GetResult();
+        }
+
+        private async void ExitStudio()
+        {
+            if (stopping) return;
+            await BeginShutdown("用户选择退出片场。");
             closeAllowed = true;
             Close();
+        }
+
+        private Task BeginShutdown(string reason)
+        {
+            if (shutdown != null) return shutdown;
+            stopping = true;
+            open.Enabled = trayOpen.Enabled = exit.Enabled = false;
+            monitor.Stop();
+            tray.Visible = false;
+            startupCancellation.Cancel();
+            session.WriteLog(reason);
+            status.Text = "正在保存并停止工作台…";
+            shutdown = Task.Run(async () =>
+            {
+                if (startup != null)
+                {
+                    try { await startup.ConfigureAwait(false); }
+                    catch (Exception) { }
+                }
+                session.Stop();
+            });
+            return shutdown;
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
+                tray.Dispose();
+                trayMenu.Dispose();
                 monitor.Dispose();
                 startupCancellation.Dispose();
             }
@@ -251,6 +320,7 @@ internal static class ManjuStudioLauncher
         private readonly string ffmpegExecutable;
         private readonly string clusterDirectory;
         private readonly string sessionFile;
+        private readonly string preferredPortFile;
         private readonly string nodeLog;
         private Process node;
         private bool databaseRunning;
@@ -266,6 +336,7 @@ internal static class ManjuStudioLauncher
             DataDirectory = dataDirectory;
             StopRequest = Path.Combine(dataDirectory, "stop.request");
             sessionFile = Path.Combine(dataDirectory, "session.json");
+            preferredPortFile = Path.Combine(dataDirectory, "workspace-port");
             nodeLog = Path.Combine(dataDirectory, "studio.log");
             clusterDirectory = Path.Combine(dataDirectory, "postgres");
             appDirectory = Path.Combine(baseDirectory, "app");
@@ -403,7 +474,9 @@ internal static class ManjuStudioLauncher
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                int port = AllocatePort();
+                int port = AllocatePort(attempt == 0 ? ReadPreferredPort() : 0);
+                string address = "http://127.0.0.1:" + port + "/";
+                readyMessage = "片场工作台已启动 " + address.TrimEnd('/');
                 var options = StartInfo(nodeExecutable, appDirectory, new[] { Path.Combine(appDirectory, "server", "index.ts") });
                 options.RedirectStandardInput = true;
                 foreach (var entry in providerConfig) options.EnvironmentVariables[entry.Key] = entry.Value;
@@ -414,24 +487,25 @@ internal static class ManjuStudioLauncher
                 if (File.Exists(ffmpegExecutable)) options.EnvironmentVariables["MANJU_FFMPEG_PATH"] = ffmpegExecutable;
 
                 Volatile.Write(ref portInUse, 0);
+                Volatile.Write(ref nodeListening, 0);
                 node = new Process { StartInfo = options };
                 node.OutputDataReceived += OnNodeOutput;
                 node.ErrorDataReceived += OnNodeOutput;
                 if (!node.Start()) throw new InvalidOperationException("无法启动工作台服务，请重新安装片场工作台。");
                 node.BeginOutputReadLine();
                 node.BeginErrorReadLine();
-                string address = "http://127.0.0.1:" + port + "/";
                 var elapsed = Stopwatch.StartNew();
                 while (!node.HasExited && elapsed.ElapsedMilliseconds < 80000)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (CheckHealth(address) && !node.HasExited)
+                    if (Volatile.Read(ref nodeListening) == 1 && CheckHealth(address) && !node.HasExited)
                     {
                         Url = address;
                         int launcherPid;
                         using (Process launcher = Process.GetCurrentProcess()) launcherPid = launcher.Id;
                         WriteNewFile(sessionFile, "{\"pid\":" + launcherPid + ",\"nodePid\":" + node.Id + ",\"url\":\"" + address
                             + "\",\"databasePort\":" + postgresPort + "}\n");
+                        RememberPort(port);
                         return;
                     }
                     if (cancellation.WaitHandle.WaitOne(180)) cancellation.ThrowIfCancellationRequested();
@@ -446,12 +520,35 @@ internal static class ManjuStudioLauncher
         }
 
         private int portInUse;
+        private int nodeListening;
+        private string readyMessage;
 
         private void OnNodeOutput(object sender, DataReceivedEventArgs args)
         {
             if (args.Data == null) return;
             if (args.Data.IndexOf("EADDRINUSE", StringComparison.Ordinal) >= 0) Volatile.Write(ref portInUse, 1);
+            if (String.Equals(args.Data, readyMessage, StringComparison.Ordinal)) Volatile.Write(ref nodeListening, 1);
             AppendLine(nodeLog, args.Data);
+        }
+
+        private int ReadPreferredPort()
+        {
+            try
+            {
+                var file = new FileInfo(preferredPortFile);
+                int port;
+                return file.Exists && file.Length <= 10 && Int32.TryParse(File.ReadAllText(file.FullName, Utf8), out port)
+                    && port >= 1024 && port <= IPEndPoint.MaxPort ? port : 0;
+            }
+            catch (IOException) { return 0; }
+            catch (UnauthorizedAccessException) { return 0; }
+        }
+
+        private void RememberPort(int port)
+        {
+            try { File.WriteAllText(preferredPortFile, port.ToString(), Utf8); }
+            catch (IOException) { WriteLog("无法保存工作台的本机地址。"); }
+            catch (UnauthorizedAccessException) { WriteLog("无法保存工作台的本机地址。"); }
         }
 
         internal static bool CheckHealth(string address)
@@ -478,8 +575,19 @@ internal static class ManjuStudioLauncher
             catch (IOException) { return false; }
         }
 
-        private static int AllocatePort()
+        private static int AllocatePort(int preferred = 0)
         {
+            if (preferred != 0)
+            {
+                var preferredListener = new TcpListener(IPAddress.Loopback, preferred);
+                try
+                {
+                    preferredListener.Start();
+                    return preferred;
+                }
+                catch (SocketException) { }
+                finally { preferredListener.Stop(); }
+            }
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             try { return ((IPEndPoint)listener.LocalEndpoint).Port; }

@@ -57,7 +57,8 @@ const stopTransfers = mediaStorage ? startMediaTransfers(mediaStorage) : null
 const stopLocalGeneration = startLocalGenerationJobs()
 const stopAgnesGeneration = startAgnesGenerationJobs()
 const stopGenerationRecovery = startGenerationRecovery(Boolean(stopAgnesGeneration))
-const server = app.listen(port, host, () => console.log(`片场工作台已启动 http://${host}:${port}`))
+const server = app.listen(port, host)
+server.once('listening', () => console.log(`片场工作台已启动 http://${host}:${port}`))
 let stopping = false
 const desktopControl = process.env.MANJU_DESKTOP_CONTROL === '1'
 

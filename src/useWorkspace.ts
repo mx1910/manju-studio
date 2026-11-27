@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import { ApiError, api, json } from './api'
+import { ApiConnectionError, ApiError, api, json } from './api'
 import type { Project, ProjectSummary, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
@@ -38,8 +38,14 @@ export function useWorkspace() {
     try {
       await action()
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 401 && !signIn) reset()
-      error.value = cause instanceof ApiError ? cause.message : '连接工作台失败，请重试。'
+      if (cause instanceof ApiError) {
+        if (cause.status === 401 && !signIn) reset()
+        error.value = cause.message
+      } else if (cause instanceof ApiConnectionError && window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1') {
+        error.value = '无法连接本机工作台。如果使用 Windows 试用版，请从开始菜单重新打开「片场漫剧工作台」，在新窗口重试。'
+      } else {
+        error.value = '连接工作台失败，请重试。'
+      }
     } finally {
       busy.value = false
     }
