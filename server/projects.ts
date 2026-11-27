@@ -6,7 +6,7 @@ import type {
   Asset, AssetProfile, AssetType, AssetVersion, Project, ScriptMode, ScriptVersion,
   Shot, ShotAssetBinding, ShotManifest, SourceScript, User,
 } from '../shared/domain.ts'
-import { assetReferenceViewKinds, outlineDuration } from '../shared/domain.ts'
+import { assetReferenceViewKinds, outlineDuration, scriptDraftInputLimit } from '../shared/domain.ts'
 import { generateAssetRequirements } from './asset-requirements.ts'
 import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
 import { pool, transaction } from './db.ts'
@@ -401,7 +401,7 @@ projectRouter.post('/:id/script', async (req, res) => {
     localOnly: z.boolean().optional(),
     durationSeconds: z.number().int().min(outlineDuration.min).max(outlineDuration.max).optional(),
   }).parse(req.body)
-  if (mode !== 'import' && text.length > 8000) throw new HttpError(422, '一句话创意或大纲最长 8,000 字。')
+  if (mode !== 'import' && text.length > scriptDraftInputLimit) throw new HttpError(422, '一句话创意或大纲最长 8,000 字。')
   const user = res.locals.user as User
   const useWorkflow = mode === 'idea' ? !localOnly
     : mode === 'outline' && (localOnly || durationSeconds !== undefined || textProvider === 'local-template')

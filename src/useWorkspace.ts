@@ -7,6 +7,7 @@ export type StudioPage = 'home' | 'overview' | 'script' | 'assets' | 'director' 
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
+export type ProjectStart = ProjectExample | { mode: 'idea'; text: string } | { mode: 'import'; file: File }
 
 export function useWorkspace() {
   const user = shallowRef<User | null>(null)
@@ -90,16 +91,34 @@ export function useWorkspace() {
     page.value = destination
   })
 
-  const createProject = (title: string, sample?: ProjectExample) => run(async () => {
+  const createProject = (title: string, start?: ProjectStart) => run(async () => {
     const created = await api<Project>('/projects', json('POST', { title }))
     remember(created)
     page.value = 'script'
-    if (sample) {
-      const input = sample === 'script'
+    if (!start) return
+    if (typeof start === 'string') {
+      const input = start === 'script'
         ? { mode: 'import', text: threeShotScript }
         : { mode: 'idea', text: threeShotIdea, localOnly: true }
       remember(await api<Project>(`/projects/${created.id}/script`, json('POST', input)))
-      notice.value = sample === 'script' ? '已导入三场范例剧本。' : '已用本地模板生成三场范例草稿。'
+      notice.value = start === 'script' ? '已导入三场范例剧本。' : '已用本地模板生成三场范例草稿。'
+    } else {
+      const scriptPath = `/projects/${created.id}/script`
+      try {
+        const updated = start.mode === 'import'
+          ? await api<Project>(`${scriptPath}/import?filename=${encodeURIComponent(start.file.name)}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: start.file,
+          })
+          : await api<Project>(scriptPath, json('POST', { mode: 'idea', text: start.text }))
+        remember(updated)
+      } catch (cause) {
+        if (!(cause instanceof ApiError && cause.status === 401)) {
+          const saved = await api<Project>(`/projects/${created.id}`).catch(() => null)
+          if (saved) remember(saved)
+        }
+        throw cause
+      }
+      notice.value = start.mode === 'import' ? '已导入剧本，可继续编辑。' : '已生成剧本草稿，可继续编辑。'
     }
   })
 

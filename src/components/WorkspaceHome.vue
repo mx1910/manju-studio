@@ -2,16 +2,62 @@
 import { ArrowDownRight, ArrowRight, Clapperboard, FileText, Film, Plus } from '@lucide/vue'
 import { shallowRef } from 'vue'
 import type { ProjectSummary } from '../../shared/domain'
-import type { ProjectExample } from '../useWorkspace'
+import { scriptDraftInputLimit, scriptImportByteLimit } from '../../shared/domain'
+import type { ProjectStart } from '../useWorkspace'
 
-defineProps<{ projects: ProjectSummary[]; busy: boolean }>()
-const emit = defineEmits<{ open: [id: string]; create: [title: string, sample?: ProjectExample] }>()
+const props = defineProps<{ projects: ProjectSummary[]; busy: boolean }>()
+const emit = defineEmits<{ open: [id: string]; create: [title: string, start?: ProjectStart] }>()
 const title = shallowRef('')
+const idea = shallowRef('')
+const file = shallowRef<File>()
+const fileError = shallowRef('')
+const entry = shallowRef<'idea' | 'import'>()
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
 
 function submit() {
   const value = title.value.trim()
   if (value) emit('create', value)
+}
+
+function sourceTitle(fallback: string): string {
+  return (title.value.trim() || fallback.trim() || '未命名漫剧').slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '')
+}
+
+function toggleEntry(next: 'idea' | 'import') {
+  entry.value = entry.value === next ? undefined : next
+  if (entry.value !== 'import') {
+    file.value = undefined
+    fileError.value = ''
+  }
+}
+
+function startWithIdea() {
+  const text = idea.value.trim()
+  if (!props.busy && text && text.length <= scriptDraftInputLimit) {
+    emit('create', sourceTitle(text.split(/\r?\n/u)[0]), { mode: 'idea', text })
+  }
+}
+
+function selectFile(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const selected = input.files?.[0]
+  file.value = undefined
+  fileError.value = ''
+  if (!selected) return
+  if (!/\.(?:txt|docx)$/iu.test(selected.name) || selected.name.length > 255) {
+    fileError.value = '请选择文件名不超过 255 字的 TXT 或 DOCX 剧本。'
+  } else if (!selected.size || selected.size > scriptImportByteLimit) {
+    fileError.value = '剧本文件大小应在 2 MiB 以内。'
+  } else {
+    file.value = selected
+    return
+  }
+  input.value = ''
+}
+
+function startWithFile() {
+  const selected = file.value
+  if (!props.busy && selected) emit('create', sourceTitle(selected.name.replace(/\.(?:txt|docx)$/iu, '')), { mode: 'import', file: selected })
 }
 </script>
 
@@ -25,6 +71,21 @@ function submit() {
       <form class="new-project" @submit.prevent="submit">
         <input v-model="title" aria-label="项目名称" placeholder="给你的新作品起个名字" maxlength="120" required>
         <button class="button primary" type="submit" :disabled="busy || !title.trim()"><Plus :size="17" /> 创建项目</button>
+      </form>
+      <div class="source-actions" role="group" aria-label="从故事开始">
+        <button type="button" class="button secondary" :aria-pressed="entry === 'idea'" :disabled="busy"
+          @click="toggleEntry('idea')">一句话开始创作</button>
+        <button type="button" class="button secondary" :aria-pressed="entry === 'import'" :disabled="busy"
+          @click="toggleEntry('import')">导入完整剧本</button>
+      </div>
+      <form v-if="entry === 'idea'" class="source-form" @submit.prevent="startWithIdea">
+        <label>故事创意<textarea v-model="idea" rows="3" :maxlength="scriptDraftInputLimit" :disabled="busy" required /></label>
+        <button type="submit" class="button primary" :disabled="busy || !idea.trim()">创建项目并生成草稿</button>
+      </form>
+      <form v-else-if="entry === 'import'" class="source-form" @submit.prevent="startWithFile">
+        <label>剧本文件<input type="file" accept=".txt,.docx" :disabled="busy" @change="selectFile"></label>
+        <p v-if="fileError" class="feedback error" role="alert">{{ fileError }}</p>
+        <button type="submit" class="button primary" :disabled="busy || !file">创建项目并导入</button>
       </form>
     </div>
   </section>
@@ -59,6 +120,12 @@ function submit() {
 .home-content > p:not(.home-label){color:#c1b9cf;line-height:1.7;margin:14px 0 22px}
 .new-project{max-width:475px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px}
 .new-project input{min-width:0}
+.source-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.source-actions [aria-pressed='true'] { border-color: var(--accent); }
+.source-form { display: grid; gap: 8px; margin-top: 12px; }
+.source-form label { display: grid; gap: 6px; }
+.source-form input, .source-form textarea { min-width: 0; width: 100%; }
+.source-form .button { justify-self: start; }
 .home-illustration{position:absolute;z-index:-1;right:-1.2%;top:50%;width:35%;height:79%;transform:translateY(-50%) rotate(-12deg)}
 .home-illustration i{position:absolute;inset:9% 8% 14%;border:1px solid #af91c28c;border-radius:10px;background:linear-gradient(145deg,#4d3a55,#41354f44)}
 .home-illustration i:nth-child(1){transform:translate(13%,-5%) rotate(20deg);opacity:.45}

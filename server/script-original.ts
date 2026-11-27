@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
 import type { PoolClient } from 'pg'
+import { scriptImportByteLimit } from '../shared/domain.ts'
 import { pool } from './db.ts'
 
-export const MAX_SCRIPT_FILE_BYTES = 2 * 1024 * 1024
+export const MAX_SCRIPT_FILE_BYTES = scriptImportByteLimit
 
 export async function saveScriptOriginal(client: PoolClient, projectId: string, filename: string, content: Buffer) {
   const id = randomUUID()

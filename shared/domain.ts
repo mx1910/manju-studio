@@ -403,6 +403,8 @@ export interface Project extends ProjectSummary {
 export const outlineDuration = { min: 15, max: 300, default: 60 } as const
 
 export interface AddScriptInput { mode: ScriptMode; text: string; durationSeconds?: number }
+export const scriptDraftInputLimit = 8000
+export const scriptImportByteLimit = 2 * 1024 * 1024
 export interface AssetVersionInput { description: string; mediaIds?: string[]; profile?: AssetProfile }
 export interface AddAssetInput extends AssetVersionInput { type: AssetType; name: string; characterId?: string }
 export interface AssetReferenceUpgradeInput {
