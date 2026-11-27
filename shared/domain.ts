@@ -213,6 +213,16 @@ export interface ShotCandidate {
   createdAt: string
   localPlaceholder?: true
   sourceCandidateId?: string
+  wasSelected?: true
+}
+
+export interface ShotCandidateSelection {
+  id: string
+  candidateId: string
+  kind: GenerationJob['kind']
+  selectedAt: string
+  action: 'approve' | 'rollback'
+  previousSelectionId?: string
 }
 
 export interface ImageEditRegion {
@@ -233,6 +243,7 @@ export interface ShotCandidatePage {
   shotId: string
   candidates: ShotCandidate[]
   nextBefore: number | null
+  selection: ShotCandidateSelection | null
 }
 
 export interface ShotGenerationReference {

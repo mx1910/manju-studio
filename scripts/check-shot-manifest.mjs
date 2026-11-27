@@ -372,6 +372,35 @@ try {
   assert.deepEqual(edited.stateSnapshot, video.stateSnapshot)
   verifyGeneration(edited, edited.shot, 'video', 0, [prop.id, style.id], [character.id])
   assert.deepEqual((await json(path, 200, owner)).manifests, [first, second, video, edited])
+  const selectCandidate = (id, detail, status = 200, session = owner) =>
+    json(candidatePath + '/' + id + '/select', status, session, detail)
+  const approveFirst = { requestId: randomUUID(), expectedSelectionId: null, action: 'approve' }
+  const editedCandidateId = imageHistory.candidates[0].id
+  await selectCandidate(candidateId, approveFirst, 404, outsider)
+  await selectCandidate(candidateId, { ...approveFirst, action: 'rollback' }, 422)
+  const officialFirst = await selectCandidate(candidateId, approveFirst)
+  assert.equal(officialFirst.candidateId, candidateId)
+  assert.deepEqual(await selectCandidate(candidateId, approveFirst), officialFirst)
+  await selectCandidate(editedCandidateId, { ...approveFirst, requestId: randomUUID() }, 409)
+  const officialEdit = await selectCandidate(editedCandidateId, {
+    ...approveFirst, requestId: randomUUID(), expectedSelectionId: officialFirst.id,
+  })
+  assert.equal(officialEdit.previousSelectionId, officialFirst.id)
+  const restored = await selectCandidate(candidateId, {
+    requestId: randomUUID(), expectedSelectionId: officialEdit.id, action: 'rollback',
+  })
+  assert.equal(restored.candidateId, candidateId)
+  assert.equal(restored.previousSelectionId, officialEdit.id)
+  const candidatesAfterRestore = await json(candidatePath + '?kind=image', 200, owner)
+  assert.deepEqual(candidatesAfterRestore.selection, restored)
+  assert.deepEqual(candidatesAfterRestore.candidates, imageHistory.candidates.map(item => ({ ...item, wasSelected: true })))
+  const videosAfterRestore = await json(candidatePath + '?kind=video', 200, owner)
+  assert.equal(videosAfterRestore.selection, null)
+  if (videosAfterRestore.candidates.length) {
+    const selectedVideo = await selectCandidate(videosAfterRestore.candidates[0].id, { ...approveFirst, requestId: randomUUID() })
+    assert.equal(selectedVideo.kind, 'video')
+    assert.deepEqual((await json(candidatePath + '?kind=image', 200, owner)).selection, restored)
+  }
   if (pool) await verifyPersistence(projectId, shot.id, [first, second, video, edited], referenceMedia)
   console.log('SHOT-05 PASS: canonical manifests, verified media, world-state and revision pinning, concurrent replay, and immutable history.')
 } finally {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
-import type { ShotCandidate, ShotCandidatePage } from '../../../shared/domain.js'
-import { ApiError, api } from '../../api'
+import type { ShotCandidate, ShotCandidatePage, ShotCandidateSelection } from '../../../shared/domain.js'
+import { ApiError, api, json } from '../../api'
 
 const props = defineProps<{ projectId: string; shotId: string; refreshVersion: number; archived?: boolean }>()
 const emit = defineEmits<{ review: [candidate: ShotCandidate]; edit: [candidate: ShotCandidate] }>()
@@ -17,9 +17,17 @@ const first = shallowRef<ShotCandidate>()
 const second = shallowRef<ShotCandidate>()
 const loading = shallowRef(false)
 const error = shallowRef('')
+const deciding = shallowRef(false)
+const decisionError = shallowRef('')
+const decisionNotice = shallowRef('')
+const selection = shallowRef<ShotCandidateSelection | null>(null)
 let pending: AbortController | undefined
+let decisionRequest: AbortController | undefined
+let pendingDecision: { key: string; id: string } | undefined
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
+const kindLabel = computed(() => kind.value === 'image' ? '图片' : '视频')
+const endpoint = computed(() => `/projects/${encodeURIComponent(props.projectId)}/shots/${encodeURIComponent(props.shotId)}/candidates`)
 const selected = computed(() => [first.value, second.value].filter((item): item is ShotCandidate => item !== undefined))
 const choices = computed(() => {
   const byId = new Map(candidates.value.map(item => [item.id, item]))
@@ -61,11 +69,12 @@ async function loadPage(before?: number) {
 
   try {
     const page = await api<ShotCandidatePage>(
-      `/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/candidates?${query}`,
+      `${endpoint.value}?${query}`,
       { signal: AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]) },
     )
     if (pending !== request) return
-    if (page.shotId !== shotId || page.candidates.some(item => item.kind !== output)
+    if (props.projectId !== projectId || page.shotId !== shotId || page.candidates.some(item => item.kind !== output)
+      || (page.selection && page.selection.kind !== output)
       || (before !== undefined && page.nextBefore !== null && page.nextBefore >= before)) {
       throw new ApiError(409, '返回的候选与当前镜头或页码不一致。')
     }
@@ -73,6 +82,9 @@ async function loadPage(before?: number) {
     for (const item of page.candidates) byId.set(item.id, item)
     candidates.value = [...byId.values()]
     nextBefore.value = page.nextBefore
+    selection.value = page.selection
+    if (first.value) first.value = byId.get(first.value.id) ?? first.value
+    if (second.value) second.value = byId.get(second.value.id) ?? second.value
     if (!first.value) [first.value, second.value] = candidates.value.slice(0, 2)
   } catch (cause) {
     if (pending !== request || request.signal.aborted) return
@@ -89,7 +101,64 @@ function loadMore() {
   if (!loading.value && nextBefore.value !== null) void loadPage(nextBefore.value)
 }
 
+function decisionId(key: string) {
+  if (pendingDecision?.key === key) return pendingDecision.id
+  let stored: string | null = null
+  try { stored = sessionStorage.getItem(key) } catch { /* Storage may be disabled. */ }
+  const id = stored && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(stored)
+    ? stored : crypto.randomUUID()
+  pendingDecision = { key, id }
+  try { sessionStorage.setItem(key, id) } catch { /* The local request still supports retry. */ }
+  return id
+}
+
+async function decide(candidate: ShotCandidate) {
+  if (props.archived || loading.value || deciding.value || candidate.kind !== kind.value || selection.value?.candidateId === candidate.id) return
+  const expectedSelectionId = selection.value?.id ?? null
+  const action = candidate.wasSelected ? 'rollback' : 'approve'
+  const path = `${endpoint.value}/${encodeURIComponent(candidate.id)}/select`
+  const key = `manju:candidate-decision:${JSON.stringify([path, expectedSelectionId, action])}`
+  const requestId = decisionId(key)
+  const request = new AbortController()
+  decisionRequest = request
+  deciding.value = true
+  decisionError.value = ''
+  decisionNotice.value = ''
+  try {
+    const decided = await api<ShotCandidateSelection>(path, {
+      ...json('POST', { requestId, expectedSelectionId, action }),
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]),
+    })
+    if (decisionRequest !== request) return
+    if (decided.id !== requestId || decided.kind !== candidate.kind || decided.candidateId !== candidate.id
+      || (decided.previousSelectionId ?? null) !== expectedSelectionId || decided.action !== action) {
+      throw new ApiError(409, '返回的批准记录与所选候选不一致。')
+    }
+    pendingDecision = undefined
+    try { sessionStorage.removeItem(key) } catch { /* Storage may be disabled. */ }
+    if (first.value?.id === candidate.id) first.value = { ...first.value, wasSelected: true }
+    if (second.value?.id === candidate.id) second.value = { ...second.value, wasSelected: true }
+    decisionNotice.value = action === 'rollback' ? '已保存回退记录。' : '已保存批准记录。'
+    await loadPage()
+  } catch (cause) {
+    if (decisionRequest !== request || request.signal.aborted) return
+    decisionError.value = cause instanceof ApiError ? cause.message : '未收到候选决定回执，可重试同一次操作。'
+    if (cause instanceof ApiError && cause.status === 409) await loadPage()
+  } finally {
+    if (decisionRequest === request) {
+      decisionRequest = undefined
+      deciding.value = false
+    }
+  }
+}
+
 watch([() => props.projectId, () => props.shotId, kind], () => {
+  decisionRequest?.abort()
+  decisionRequest = undefined
+  deciding.value = false
+  decisionError.value = ''
+  decisionNotice.value = ''
+  selection.value = null
   candidates.value = []
   first.value = undefined
   second.value = undefined
@@ -100,11 +169,13 @@ watch(() => props.refreshVersion, () => { void loadPage() })
 onBeforeUnmount(() => {
   pending?.abort()
   pending = undefined
+  decisionRequest?.abort()
+  decisionRequest = undefined
 })
 </script>
 
 <template>
-  <section class="candidate-gallery" aria-label="镜头候选" :aria-busy="loading">
+  <section class="candidate-gallery" aria-label="镜头候选" :aria-busy="loading || deciding">
     <header class="candidate-header">
       <h2>镜头候选</h2>
       <div class="candidate-controls">
@@ -121,6 +192,9 @@ onBeforeUnmount(() => {
     <p v-if="loading && !choices.length" class="candidate-message" role="status">正在读取候选…</p>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <p v-else-if="!loading && !choices.length" class="candidate-message">这个镜头还没有候选{{ kind === 'image' ? '图片' : '视频' }}。</p>
+    <p v-if="decisionError" class="feedback error" role="alert">{{ decisionError }}</p>
+    <p v-if="decisionNotice" class="candidate-message" role="status">{{ decisionNotice }}</p>
+    <p v-if="selection" class="candidate-message">正式{{ kindLabel }} · {{ selection.candidateId.slice(0, 8) }}</p>
 
     <template v-if="choices.length">
       <div class="candidate-selects">
@@ -150,10 +224,16 @@ onBeforeUnmount(() => {
           <video v-else :src="mediaUrl(item)" :aria-label="index === 0 ? '候选视频 A' : '候选视频 B'" controls playsinline preload="metadata" />
           <figcaption class="candidate-caption">
             <span>{{ optionLabels.get(item.id) }}</span>
+            <strong v-if="selection?.candidateId === item.id">正式{{ kindLabel }}</strong>
+            <span v-else-if="item.wasSelected">曾批准</span>
             <div class="candidate-controls">
               <button type="button" class="button secondary" @click="emit('review', item)">复核该候选</button>
               <button v-if="!archived && item.kind === 'image' && item.localPlaceholder" type="button"
                 class="button secondary" @click="emit('edit', item)">局部修改</button>
+              <button v-if="!archived && selection?.candidateId !== item.id" type="button" class="button secondary"
+                :disabled="loading || deciding" @click="decide(item)">
+                {{ item.wasSelected ? '回退到此版本' : `批准为正式${kindLabel}` }}
+              </button>
             </div>
           </figcaption>
         </figure>

@@ -149,5 +149,9 @@ export async function migrate() {
       const edits = await readFile(new URL('./model/generation-image-edits.sql', import.meta.url), 'utf8')
       await client.query(edits)
     })
+    await applyMigration(client, '030-shot-candidate-selections', async () => {
+      const selections = await readFile(new URL('./model/shot-candidate-selections.sql', import.meta.url), 'utf8')
+      await client.query(selections)
+    })
   })
 }
