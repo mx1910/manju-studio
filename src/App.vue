@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LogOut, NotebookPen } from '@lucide/vue'
+import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, ListChecks, LogOut, NotebookPen } from '@lucide/vue'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
 import WorkspaceHome from './components/WorkspaceHome.vue'
 import ScriptStudio from './components/ScriptStudio.vue'
 import AssetStudio from './components/AssetStudio.vue'
 import DirectorStudio from './components/DirectorStudio.vue'
+import GenerationTaskCenter from './components/GenerationTaskCenter.vue'
 import { useWorkspace } from './useWorkspace'
 import type { StudioPage } from './useWorkspace'
 import { ApiError, api, json } from './api'
@@ -14,19 +15,25 @@ import type {
   ManifestCompileInput, ScriptMode, ShotOrderInput, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
 } from '../shared/domain'
 
-const { user, projects, project, page, busy, loading, error, notice, init, authenticate, signOut, openProject, createProject, mutate, navigate } = useWorkspace()
+const { user, projects, project, page, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
+  openProject, createProject, mutate, navigate } = useWorkspace()
 const sections = [
   { id: 'script', label: '智能编剧', description: '整理创意和剧本，确认用于制作的版本。', icon: NotebookPen },
   { id: 'assets', label: '资产工作室', description: '维护角色、外观、场景、道具和画风。', icon: Layers3 },
   { id: 'director', label: '导演工作室', description: '编辑镜头、绑定资产版本并保存镜头生产清单。', icon: Film },
+  { id: 'tasks', label: '任务与账户', description: '查看项目的生成任务、额度和账户信息。', icon: ListChecks },
 ] as const
 const activeSection = computed(() => sections.find((section) => section.id === page.value))
 const initial = computed(() => Array.from(user.value?.displayName ?? '')[0] ?? '')
 const canvasUnsaved = shallowRef(false)
+const focusedShot = shallowRef<string>()
 
 onMounted(() => { void init() })
 watch(page, destination => {
-  if (destination !== 'director') canvasUnsaved.value = false
+  if (destination !== 'director') {
+    canvasUnsaved.value = false
+    focusedShot.value = undefined
+  }
 })
 
 function confirmCanvasExit() {
@@ -40,6 +47,12 @@ function navigateTo(destination: StudioPage) {
 
 function leaveAccount() {
   if (confirmCanvasExit()) void signOut()
+}
+
+function openGenerationShot(shotId: string) {
+  if (!project.value?.shots.some(shot => shot.id === shotId)) return
+  focusedShot.value = shotId
+  navigateTo('director')
 }
 
 const post = (path: string, data: unknown, message?: string) => mutate(path, json('POST', data), message)
@@ -144,9 +157,12 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           @approve="approveAsset" @select-approved="selectApprovedAsset" @upgrade-references="upgradeAssetReferences"
           @set-archived="setAssetArchived" @upload-media="uploadMedia" />
         <DirectorStudio v-if="page === 'director'" :key="project.id" :project="project" :busy="busy" :capture-story-snapshot="captureStorySnapshot"
+          :focus-shot-id="focusedShot"
           @create-shots="createShots" @create-shot="createManualShot" @reorder-shots="reorderShots" @set-shot-archived="setShotArchived"
           @set-default-style="setDefaultStyle" @update-shot="updateShot" @compile-manifest="compileManifest" @create-preview="createPreview"
           @record-story-event="recordStoryEvent" @canvas-unsaved="canvasUnsaved = $event" />
+        <GenerationTaskCenter v-if="page === 'tasks'" :key="project.id" :project="project" :user="user" :busy="busy"
+          @open-shot="openGenerationShot" @update-profile="updateProfile" />
       </template>
     </main>
   </div>

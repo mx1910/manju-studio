@@ -26,6 +26,9 @@ const listQuery = z.strictObject({
   shotId: uuid.optional(),
   manifestId: uuid.optional(),
   kind: z.enum(['image', 'video']).optional(),
+  state: z.enum(['queued', 'running', 'succeeded', 'failed', 'uncertain', 'cancelled']).optional(),
+  before: uuid.optional(),
+  limit: z.string().regex(/^[1-9]\d{0,2}$/u).transform(Number).pipe(z.number().int().max(100)).optional(),
 })
 
 type Submission = z.input<typeof submissionSchema>
@@ -211,8 +214,14 @@ generationJobsRouter.get('/', async (req, res) => {
       `SELECT ${jobWithResult} FROM manju_domain.generation_jobs job
        WHERE job.project_id = $1 AND ($2::uuid IS NULL OR job.shot_id = $2)
          AND ($3::uuid IS NULL OR job.manifest_id = $3) AND ($4::text IS NULL OR job.kind = $4)
-       ORDER BY job.created_at DESC, job.id DESC LIMIT 100`,
-      [projectId.data, filters.shotId ?? null, filters.manifestId ?? null, filters.kind ?? null],
+         AND ($5::text IS NULL OR job.state = $5)
+         AND ($6::uuid IS NULL OR (job.created_at, job.id) < (
+           SELECT boundary_job.created_at, boundary_job.id FROM manju_domain.generation_jobs boundary_job
+           WHERE boundary_job.project_id = $1 AND boundary_job.id = $6
+         ))
+       ORDER BY job.created_at DESC, job.id DESC LIMIT $7`,
+      [projectId.data, filters.shotId ?? null, filters.manifestId ?? null, filters.kind ?? null,
+        filters.state ?? null, filters.before ?? null, filters.limit ?? 100],
     )
     return rows.map(view)
   })

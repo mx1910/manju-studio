@@ -3,7 +3,7 @@ import { ApiError, api, json } from './api'
 import type { Project, ProjectSummary, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
-export type StudioPage = 'home' | 'script' | 'assets' | 'director'
+export type StudioPage = 'home' | 'script' | 'assets' | 'director' | 'tasks'
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
@@ -72,6 +72,12 @@ export function useWorkspace() {
     reset()
   })
 
+  const updateProfile = (displayName: string) => run(async () => {
+    const { user: updated } = await api<{ user: User }>('/auth/profile', json('PATCH', { displayName }))
+    user.value = updated
+    notice.value = '已保存显示名称。'
+  })
+
   function remember(updated: Project) {
     project.value = updated
     const { id, title, revision, createdAt, updatedAt } = updated
@@ -124,5 +130,6 @@ export function useWorkspace() {
     notice.value = ''
   }
 
-  return { user, projects, project, page, textProvider, busy, loading, error, notice, init, authenticate, signOut, openProject, createProject, mutate, navigate }
+  return { user, projects, project, page, textProvider, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
+    openProject, createProject, mutate, navigate }
 }

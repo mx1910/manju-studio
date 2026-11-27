@@ -95,6 +95,19 @@ authRouter.get('/session', async (req, res) => {
   res.json({ user: await lookupSession(req) })
 })
 
+authRouter.patch('/profile', requireUser, async (req, res) => {
+  const { id } = res.locals.user as User
+  const { displayName } = z.strictObject({
+    displayName: z.string().trim().min(1).max(50).refine(value => !/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value)),
+  }).parse(req.body)
+  const { rows: [user] } = await pool.query<User>(
+    'UPDATE public.users SET display_name = $2 WHERE id = $1 RETURNING id, email, display_name AS "displayName"',
+    [id, displayName],
+  )
+  if (!user) throw new HttpError(401, '请先登录。')
+  res.json({ user })
+})
+
 authRouter.post('/register', authLimiter, async (req, res) => {
   const input = registerInput.parse(req.body)
   const user = { id: randomUUID(), email: input.email, displayName: input.displayName }

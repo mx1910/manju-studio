@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, reactive, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, reactive, shallowRef, watch } from 'vue'
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Clapperboard, FileText, Layers3, Network, Plus, Save, X } from '@lucide/vue'
 import type {
   Asset, AssetType, AssetVersionReference, CreateShotInput, ManifestCompileInput, Project, ShotAssetBinding, ShotBindingConstraints,
@@ -21,6 +21,7 @@ const DirectorCanvas = defineAsyncComponent(() => import('./director/DirectorCan
 const props = defineProps<{
   project: Project
   busy: boolean
+  focusShotId?: string
   captureStorySnapshot: (input: StorySnapshotInput) => Promise<StorySnapshot>
 }>()
 const emit = defineEmits<{
@@ -409,6 +410,14 @@ function openCanvasShot(shotId: string) {
   selectedShotId.value = shot.id
   mode.value = 'editor'
 }
+
+watch(() => props.focusShotId, async shotId => {
+  const shot = props.project.shots.find(item => item.id === shotId)
+  if (!shot) return
+  selectedScriptVersionId.value = shot.scriptVersionId
+  await nextTick()
+  if (props.focusShotId === shot.id) openCanvasShot(shot.id)
+}, { immediate: true })
 
 function createPreview() {
   const shot = selectedShot.value

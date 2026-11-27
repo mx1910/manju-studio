@@ -153,5 +153,11 @@ export async function migrate() {
       const selections = await readFile(new URL('./model/shot-candidate-selections.sql', import.meta.url), 'utf8')
       await client.query(selections)
     })
+    await applyMigration(client, '031-generation-job-listing', async () => {
+      await client.query(`
+        CREATE INDEX generation_jobs_project_listing_idx
+        ON manju_domain.generation_jobs (project_id, created_at DESC, id DESC)
+      `)
+    })
   })
 }

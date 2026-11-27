@@ -104,6 +104,13 @@ try {
   assert.equal(occupied, false, 'Use a fresh database so validation cannot claim any pre-existing jobs.')
   const owner = await signUp('任务验收甲')
   const other = await signUp('任务验收乙')
+  await request('/auth/profile', 401, { method: 'PATCH', body: { displayName: '未登录修改' } })
+  await request('/auth/profile', 400, { method: 'PATCH', session: owner.session, body: { displayName: '   ' } })
+  const profile = await json('/auth/profile', 200, { method: 'PATCH', session: owner.session, body: { displayName: '  任务账户甲  ' } })
+  assert.equal(profile.user.id, owner.userId)
+  assert.equal(profile.user.displayName, '任务账户甲')
+  assert.deepEqual(await json('/auth/session', 200, { session: owner.session }), profile)
+  assert.equal((await json('/auth/session', 200, { session: other.session })).user.displayName, '任务验收乙')
   const ownerFixture = await fixture('任务验收项目甲', owner)
   const otherFixture = await fixture('任务验收项目乙', other)
   await fund(owner.userId, 10)
@@ -281,6 +288,11 @@ try {
     image: { usedUnits: '4', reservedUnits: '0', taskCount: '3' },
     video: { usedUnits: '1', reservedUnits: '0', taskCount: '1' },
   })
+  const listedJobs = await json(ownerPath, 200, { session: owner.session })
+  assert.deepEqual(await json(ownerPath + '?limit=2', 200, { session: owner.session }), listedJobs.slice(0, 2))
+  assert.deepEqual(await json(ownerPath + '?limit=2&before=' + listedJobs[1].id, 200, { session: owner.session }), listedJobs.slice(2))
+  assert.deepEqual(await json(ownerPath + '?kind=image&state=cancelled', 200, { session: owner.session }), [cancelled])
+  await request(ownerPath + '?limit=101', 400, { session: owner.session })
   console.log('SAAS-04 PASS: job ownership, replay and reservation limits, exclusive claims, exact settlement, and uncertain-state recovery.')
 } finally {
   await pool.end()
