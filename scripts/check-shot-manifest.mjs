@@ -214,7 +214,7 @@ try {
   assert.match(planResponse.headers.get('Cache-Control') ?? '', /\bno-store\b/u)
   const { models, references, ...imagePlan } = await planResponse.json()
   assert(Array.isArray(models))
-  assert.deepEqual(imagePlan, { manifestId: first.id, manifestHash: first.hash, aspect: '16:9', referenceCount: 1 })
+  assert.deepEqual(imagePlan, { manifestId: first.id, manifestHash: first.hash, aspect: '16:9', referenceCount: 1, availableUnits: '0' })
   assert.deepEqual(references, [{
     ...referenceMedia,
     filename: media.filename,

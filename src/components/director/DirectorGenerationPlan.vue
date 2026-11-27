@@ -5,7 +5,7 @@ import type { AssetReferenceView, AssetType, GenerationJob, ShotImagePlan, ShotM
 import { ApiError, api, json } from '../../api'
 
 const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind']; busy: boolean; archived: boolean }>()
-const emit = defineEmits<{ resultReady: [] }>()
+const emit = defineEmits<{ resultReady: []; usageChanged: [] }>()
 const plan = shallowRef<ShotImagePlan | ShotVideoPlan>()
 const checking = shallowRef(false)
 const submitting = shallowRef(false)
@@ -18,11 +18,16 @@ const requestIds = new Map<string, string>()
 const { id, hash, projectId, episodeId, shot } = props.manifest
 const { kind } = props
 const outputLabel = kind === 'image' ? '图片' : '视频'
+const unitsFormat = new Intl.NumberFormat('zh-CN')
 const outputIcon = kind === 'image' ? ImageIcon : VideoIcon
 const projectPath = `/projects/${encodeURIComponent(projectId)}`
 const path = `${projectPath}/shots/${encodeURIComponent(shot.id)}/${kind}-plan`
 const jobsPath = `${projectPath}/generation/jobs`
 const latestJob = shallowRef<GenerationJob>()
+watch([() => latestJob.value?.id, () => latestJob.value?.state], ([id]) => {
+  if (id) emit('usageChanged')
+})
+const availableUnits = computed(() => plan.value ? BigInt(plan.value.availableUnits) : null)
 const loadingJob = shallowRef(false)
 const jobError = shallowRef('')
 const jobStates: Record<GenerationJob['state'], string> = {
@@ -213,7 +218,8 @@ function checkRetryPlan() {
 async function confirmGeneration(model: ShotImagePlan['models'][number]) {
   const expectedUnits = model.estimatedUnits
   if (props.archived || props.busy || checking.value || submitting.value || cancelling.value || submittedSinceCheck.value || !plan.value
-    || model.incompatibilities.length || expectedUnits === null) return
+    || model.incompatibilities.length || expectedUnits === null || availableUnits.value === null
+    || BigInt(expectedUnits) > availableUnits.value) return
   const { providerId, modelId } = model
   const identity = [projectId, id, providerId, modelId, expectedUnits]
   const key = retrySourceJobId.value
@@ -258,6 +264,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
       <p>
         画幅 {{ plan.aspect }} · 锁定参考图 {{ plan.referenceCount }} 张<span v-if="'durationSeconds' in plan"> · 时长 {{ plan.durationSeconds }} 秒</span><span v-if="plan.seed !== undefined"> · 种子 {{ plan.seed }}</span>
       </p>
+      <p v-if="availableUnits !== null">账户可用 {{ unitsFormat.format(availableUnits) }} 单位</p>
       <details v-if="plan.references?.length" class="reference-details">
         <summary>查看参考图用途</summary>
         <ol class="reference-files">
@@ -280,6 +287,9 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
           <ul v-if="model.incompatibilities.length">
             <li v-for="detail in model.incompatibilities" :key="detail">{{ detail }}</li>
           </ul>
+          <p v-else-if="model.estimatedUnits !== null && availableUnits !== null && BigInt(model.estimatedUnits) > availableUnits">
+            预计用量 {{ unitsFormat.format(model.estimatedUnits) }} 单位，账户可用额度不足。
+          </p>
           <button v-else-if="model.estimatedUnits !== null" type="button" class="button secondary confirm-generation"
             :disabled="busy || submitting || cancelling || submittedSinceCheck" @click="confirmGeneration(model)">
             确认生成 · {{ model.estimatedUnits }} 单位

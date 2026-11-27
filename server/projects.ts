@@ -12,6 +12,7 @@ import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
 import { pool, transaction } from './db.ts'
 import { directorCanvasRouter } from './director-canvas.ts'
 import { generationJobsRouter } from './generation-jobs.ts'
+import { readGenerationUsage } from './generation-usage.ts'
 import { generatedVideoRouter } from './generated-video.ts'
 import { HttpError } from './http.ts'
 import { findImage, MAX_ASSET_REFERENCES, MAX_MEDIA_SIZE, prepareImage, referenceImages, saveImage } from './media.ts'
@@ -265,6 +266,7 @@ projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
 projectRouter.use('/:id/shots/:shotId/video-plan', shotVideoPlanRouter)
 projectRouter.use('/:id/videos', generatedVideoRouter)
 projectRouter.use('/:id/generation/jobs', generationJobsRouter)
+projectRouter.get('/:id/generation/usage', readGenerationUsage)
 
 projectRouter.get('/', async (_req, res) => {
   const user = res.locals.user as User

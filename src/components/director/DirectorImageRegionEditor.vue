@@ -4,7 +4,7 @@ import type { GenerationJob, ImageEditRegion, ShotCandidate, ShotManifest } from
 import { ApiError, api, json } from '../../api'
 
 const props = defineProps<{ projectId: string; manifest: ShotManifest; candidate: ShotCandidate; busy: boolean }>()
-const emit = defineEmits<{ close: []; resultReady: [] }>()
+const emit = defineEmits<{ close: []; resultReady: []; usageChanged: [] }>()
 
 const assetId = shallowRef('')
 const instruction = shallowRef('')
@@ -68,7 +68,9 @@ function ownsJob(result: GenerationJob) {
 function setJob(result: GenerationJob) {
   if (!ownsJob(result)) throw new ApiError(409, '任务回执与当前图片候选不一致。')
   const previousMediaId = job.value?.imageResult?.mediaId
+  const usageChanged = result.id !== job.value?.id || result.state !== job.value?.state
   job.value = result
+  if (usageChanged) emit('usageChanged')
   if (result.state === 'succeeded' && result.imageResult && result.imageResult.mediaId !== previousMediaId) {
     emit('resultReady')
   }

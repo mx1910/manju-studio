@@ -268,6 +268,7 @@ export interface ShotImagePlan {
   seed?: number
   referenceCount: number
   references: ShotGenerationReference[]
+  availableUnits: string
   models: Array<{
     providerId: string
     providerName: string
@@ -280,6 +281,13 @@ export interface ShotImagePlan {
 
 export interface ShotVideoPlan extends ShotImagePlan {
   durationSeconds: number
+}
+
+export interface GenerationUsage {
+  projectId: string
+  account: { availableUnits: string; reservedUnits: string }
+  image: { usedUnits: string; reservedUnits: string; taskCount: string }
+  video: { usedUnits: string; reservedUnits: string; taskCount: string }
 }
 
 export type ShotReviewSeverity = 'warning' | 'error'

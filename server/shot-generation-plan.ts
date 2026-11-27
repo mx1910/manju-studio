@@ -22,7 +22,7 @@ const approvalInput = planQuery.extend({
   requestId: uuid,
 })
 type PlanScope = { projectId: string; shotId: string; manifestId: string; accountId: string }
-type ManifestRow = { snapshot: ShotManifest; sha256: string; snapshot_version: number; archived: boolean }
+type ManifestRow = { snapshot: ShotManifest; sha256: string; snapshot_version: number; archived: boolean; available_units: string }
 type GenerationKind = 'image' | 'video'
 const generationLabels = { image: '图片', video: '视频' }
 
@@ -39,9 +39,11 @@ async function readGenerationPlan(
 ): Promise<ShotImagePlan | ShotVideoPlan> {
   const { rows: [entry] } = await database.query<ManifestRow>(`
     SELECT manifest.snapshot, manifest.sha256, manifest.snapshot_version,
-           shot.archived_at IS NOT NULL AS archived
+           shot.archived_at IS NOT NULL AS archived,
+           COALESCE(budget.available_units, 0)::text AS available_units
     FROM manju_domain.generation_manifests manifest
     JOIN public.projects project ON project.id = manifest.project_id AND project.owner_id = $4
+    LEFT JOIN manju_domain.generation_budgets budget ON budget.account_id = project.owner_id
     JOIN manju_domain.shots shot
       ON (shot.project_id, shot.episode_id, shot.id) = (manifest.project_id, manifest.episode_id, manifest.shot_id)
     WHERE (manifest.project_id, manifest.episode_id, manifest.shot_id, manifest.id) = ($1, $1, $2, $3)
@@ -62,7 +64,10 @@ async function readGenerationPlan(
 
   const { aspect, seed, durationSeconds } = snapshot.generation.parameters
   const references = await readGenerationReferences(database, snapshot, snapshot.referenceMedia)
-  const common = { manifestId, manifestHash: entry.sha256, aspect, seed, referenceCount: references.length, references }
+  const common = {
+    manifestId, manifestHash: entry.sha256, aspect, seed, referenceCount: references.length, references,
+    availableUnits: entry.available_units,
+  }
   if (kind === 'image') return { ...common, models: imageModelOptions({ aspect, seed, references }) }
 
   const supportedDuration = Number.isSafeInteger(durationSeconds) && durationSeconds >= 1 && durationSeconds <= maxLocalVideoSeconds

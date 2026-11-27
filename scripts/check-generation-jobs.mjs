@@ -111,6 +111,8 @@ try {
 
   const ownerPath = `/projects/${ownerFixture.projectId}/generation/jobs`
   const otherPath = `/projects/${otherFixture.projectId}/generation/jobs`
+  const usagePath = `/projects/${ownerFixture.projectId}/generation/usage`
+  await request(usagePath, 404, { session: other.session })
   const submission = {
     ...ownerFixture, userId: owner.userId, kind: 'image', reservedUnits: 6, idempotencyKey: randomUUID(),
   }
@@ -128,6 +130,9 @@ try {
   assert.equal(job.state, 'queued')
   assert.equal(job.reservedUnits, 6)
   await checkBalance(owner.userId, 4, 6)
+  const activeUsage = await json(usagePath, 200, { session: owner.session })
+  assert.deepEqual(activeUsage.account, { availableUnits: '4', reservedUnits: '6' })
+  assert.deepEqual(activeUsage.image, { usedUnits: '0', reservedUnits: '6', taskCount: '1' })
   await assert.rejects(submitGenerationJob({ ...submission, kind: 'video' }), { status: 409 })
   assert.deepEqual(await json(ownerPath, 200, { session: owner.session }), [job])
   assert.deepEqual(await json(otherPath, 200, { session: other.session }), [])
@@ -270,6 +275,12 @@ try {
   assert.deepEqual(await submitGenerationJob(cancelInput), cancelled)
   await checkBalance(owner.userId, 5, 0)
   assert.equal(await claimGenerationJob(), null)
+  assert.deepEqual(await json(usagePath, 200, { session: owner.session }), {
+    projectId: ownerFixture.projectId,
+    account: { availableUnits: '5', reservedUnits: '0' },
+    image: { usedUnits: '4', reservedUnits: '0', taskCount: '3' },
+    video: { usedUnits: '1', reservedUnits: '0', taskCount: '1' },
+  })
   console.log('SAAS-04 PASS: job ownership, replay and reservation limits, exclusive claims, exact settlement, and uncertain-state recovery.')
 } finally {
   await pool.end()

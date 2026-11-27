@@ -9,6 +9,7 @@ import { deriveSceneWorldState } from '../../shared/world-state.js'
 import DirectorBindingConstraints from './director/DirectorBindingConstraints.vue'
 import DirectorCandidateGallery from './director/DirectorCandidateGallery.vue'
 import DirectorContinuityReview from './director/DirectorContinuityReview.vue'
+import DirectorGenerationUsage from './director/DirectorGenerationUsage.vue'
 import DirectorImageRegionEditor from './director/DirectorImageRegionEditor.vue'
 import DirectorManifest from './director/DirectorManifest.vue'
 import DirectorPreview from './director/DirectorPreview.vue'
@@ -51,6 +52,7 @@ const manualForm = reactive({ sceneId: '', title: '' })
 const assetToBind = shallowRef('')
 const formError = shallowRef('')
 const candidateRefresh = shallowRef(0)
+const usageRefresh = shallowRef(0)
 const reviewCandidate = shallowRef<ShotCandidate>()
 const editCandidate = shallowRef<ShotCandidate>()
 const drafts = reactive(new Map<string, UpdateShotInput>())
@@ -474,6 +476,8 @@ function toggleShotArchive() {
       </div>
     </header>
 
+    <DirectorGenerationUsage :key="project.id" :project-id="project.id" :refresh-version="usageRefresh" />
+
     <div v-if="activeScriptVersion || styleOptions.length || project.defaultStyle" class="director-filters">
       <label v-if="browsableVersions.length > 1" class="script-filter">
         制作剧本
@@ -661,7 +665,7 @@ function toggleShotArchive() {
             :key="`manifest-${selectedShot.id}`" :manifests="manifests" :busy="busy" :dirty="dirty"
             :has-current-manifest="compiledShotIds.has(selectedShot.id)" :archived="Boolean(selectedShot.archivedAt)"
             :current-state-manifest-ids="currentStateManifestIds"
-            @compile="compileManifest" @result-ready="candidateRefresh += 1"
+            @compile="compileManifest" @result-ready="candidateRefresh += 1" @usage-changed="usageRefresh += 1"
           />
         </div>
         <DirectorCandidateGallery class="director-candidates" :key="`candidates-${selectedShot.id}`"
@@ -669,7 +673,8 @@ function toggleShotArchive() {
           @review="reviewCandidate = $event" @edit="editCandidate = $event" />
         <DirectorImageRegionEditor v-if="editCandidate && candidateEditManifest && !selectedShot.archivedAt"
           class="director-candidates" :key="editCandidate.id" :project-id="project.id" :manifest="candidateEditManifest"
-          :candidate="editCandidate" :busy="busy || dirty" @close="editCandidate = undefined" @result-ready="candidateRefresh += 1" />
+          :candidate="editCandidate" :busy="busy || dirty" @close="editCandidate = undefined"
+          @result-ready="candidateRefresh += 1" @usage-changed="usageRefresh += 1" />
         <div v-if="reviewCandidate && candidateReviewManifest" class="director-candidates candidate-review-panel">
           <div class="candidate-review-heading">
             <span>候选 {{ reviewCandidate.id.slice(0, 8) }}</span>
