@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import type { DirectorCanvasBoard, DirectorCanvasNode, User } from '../shared/domain.ts'
+import type { CanvasProductionItem, DirectorCanvasBoard, DirectorCanvasNode, User } from '../shared/domain.ts'
 import { recordProjectEvent } from './audit.ts'
 import { canonicalJson } from './canonical-json.ts'
 import { transaction } from './db.ts'
@@ -47,7 +47,7 @@ function addShotNodes(nodes: DirectorCanvasNode[], shots: string[], saved: Direc
   return [...next.values()].sort(byId)
 }
 
-async function loadBoard(client: PoolClient, scope: Scope, writing: boolean) {
+async function requireCanvasVersion(client: PoolClient, scope: Scope, writing: boolean): Promise<void> {
   const { projectId, versionId, accountId } = scope
   const { rows: [version] } = await client.query<{ approved: boolean }>(`
     SELECT approval.script_version_id IS NOT NULL AS approved
@@ -60,7 +60,11 @@ async function loadBoard(client: PoolClient, scope: Scope, writing: boolean) {
   `, [projectId, accountId, versionId])
   if (!version) throw new HttpError(404, '找不到这个项目的剧本画布。')
   if (!version.approved) throw new HttpError(409, '请先批准剧本版本，再打开导演画布。')
+}
 
+async function loadBoard(client: PoolClient, scope: Scope, writing: boolean) {
+  await requireCanvasVersion(client, scope, writing)
+  const { projectId, versionId } = scope
   const { rows: sourceShots } = await client.query<{ id: string }>(`
     SELECT shot.id FROM manju_domain.shots shot
     JOIN LATERAL (
@@ -215,6 +219,63 @@ directorCanvasRouter.get('/:versionId', async (req, res) => {
   const scope = authorizedScope(req.params, res.locals.user as User)
   const { board } = await transaction((client) => loadBoard(client, scope, false))
   res.json(board)
+})
+
+directorCanvasRouter.get('/:versionId/production', async (req, res) => {
+  const scope = authorizedScope(req.params, res.locals.user as User)
+  const items = await transaction(async (client) => {
+    await requireCanvasVersion(client, scope, false)
+    const { rows } = await client.query<{
+      shot_id: string; kind: CanvasProductionItem['kind']; state: CanvasProductionItem['state']
+      official_media_id: string | null; recent_media_id: string | null
+    }>(`
+      WITH scoped_jobs AS (
+        SELECT job.project_id, job.episode_id, job.shot_id, job.id, job.kind, job.state, job.created_at
+        FROM manju_domain.generation_jobs job
+        JOIN manju_domain.generation_manifests manifest
+          ON (manifest.project_id, manifest.episode_id, manifest.shot_id, manifest.id)
+           = (job.project_id, job.episode_id, job.shot_id, job.manifest_id)
+        WHERE (job.project_id, job.episode_id, manifest.script_version_id) = ($1, $1, $2)
+      ), latest AS (
+        SELECT DISTINCT ON (shot_id, kind) project_id, episode_id, shot_id, kind, state
+        FROM scoped_jobs ORDER BY shot_id, kind, created_at DESC, id DESC
+      )
+      SELECT latest.shot_id, latest.kind, latest.state, official.media_id AS official_media_id, recent.media_id AS recent_media_id
+      FROM latest
+      LEFT JOIN manju_domain.shot_selections selected
+        ON (selected.project_id, selected.episode_id, selected.shot_id, selected.kind)
+         = (latest.project_id, latest.episode_id, latest.shot_id, latest.kind)
+      LEFT JOIN manju_domain.shot_selection_events event
+        ON (event.project_id, event.episode_id, event.shot_id, event.kind, event.id)
+         = (selected.project_id, selected.episode_id, selected.shot_id, selected.kind, selected.selection_id)
+      LEFT JOIN LATERAL (
+        SELECT candidate.id, candidate.media_id FROM manju_domain.shot_candidates candidate
+        JOIN scoped_jobs source
+          ON (source.project_id, source.episode_id, source.shot_id, source.id)
+           = (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.job_id)
+        WHERE (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.kind, candidate.id)
+            = (event.project_id, event.episode_id, event.shot_id, event.kind, event.candidate_id)
+      ) official ON true
+      LEFT JOIN LATERAL (
+        SELECT candidate.media_id
+        FROM manju_domain.shot_candidates candidate
+        JOIN scoped_jobs source
+          ON (source.project_id, source.episode_id, source.shot_id, source.id)
+           = (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.job_id)
+        JOIN manju_domain.media_files media ON (media.project_id, media.id) = (candidate.project_id, candidate.media_id)
+        WHERE (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.kind)
+            = (latest.project_id, latest.episode_id, latest.shot_id, latest.kind)
+          AND official.id IS NULL
+        ORDER BY media.ordinal DESC, candidate.id DESC LIMIT 1
+      ) recent ON true
+      ORDER BY latest.shot_id, latest.kind
+    `, [scope.projectId, scope.versionId])
+    return rows.map(({ shot_id, kind, state, official_media_id, recent_media_id }): CanvasProductionItem => ({
+      shotId: shot_id, kind, state,
+      ...(official_media_id ? { mediaId: official_media_id, official: true } : recent_media_id ? { mediaId: recent_media_id } : {}),
+    }))
+  })
+  res.json({ versionId: scope.versionId, items })
 })
 
 directorCanvasRouter.put('/:versionId', async (req, res) => {

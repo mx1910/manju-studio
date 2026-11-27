@@ -204,6 +204,14 @@ export interface GenerationJob {
   videoResult?: { mediaId: string; localPlaceholder?: true }
 }
 
+export interface CanvasProductionItem {
+  shotId: string
+  kind: GenerationJob['kind']
+  state: GenerationJob['state']
+  mediaId?: string
+  official?: true
+}
+
 export interface ShotCandidate {
   id: string
   jobId: string

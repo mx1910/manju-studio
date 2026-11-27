@@ -5,7 +5,7 @@ import { MarkerType, VueFlow, useVueFlow } from '@vue-flow/core'
 import type { Connection, CoordinateExtent, Node, NodeChange, ViewportTransform } from '@vue-flow/core'
 import { MiniMap } from '@vue-flow/minimap'
 import { Crosshair, Layers3, LayoutGrid, RefreshCw, Save, StickyNote, Trash2 } from '@lucide/vue'
-import type { Asset, DirectorCanvasBoard, DirectorCanvasNode, Shot } from '../../../shared/domain.js'
+import type { Asset, CanvasProductionItem, DirectorCanvasBoard, DirectorCanvasNode, Shot } from '../../../shared/domain.js'
 import { ApiError, api } from '../../api'
 import { arrangeCanvas } from '../../toonflow/arrangeCanvas'
 import DirectorCanvasNodeCard from './DirectorCanvasNode.vue'
@@ -45,6 +45,11 @@ const dirty = shallowRef(false)
 const conflict = shallowRef(false)
 const error = shallowRef('')
 const assetChoice = shallowRef('')
+const production = shallowRef(new Map<string, CanvasProductionItem[]>())
+const productionLoading = shallowRef(false)
+const productionError = shallowRef('')
+let productionRequest: AbortController | undefined
+let productionTimer: number | undefined
 const editEnabled = computed(() => props.active && ready.value && revision.value !== undefined
   && !props.busy && !loading.value && !saving.value && !arranging.value)
 const endpoint = `/projects/${encodeURIComponent(props.projectId)}/canvas/${encodeURIComponent(props.versionId)}`
@@ -116,6 +121,49 @@ function nodeDescription(node: DirectorCanvasNode) {
 
 function isArchivedShot(node: DirectorCanvasNode) {
   return node.kind === 'shot' && Boolean(shotsById.value.get(node.shotId)?.archivedAt)
+}
+
+function stopProduction() {
+  clearTimeout(productionTimer)
+  productionRequest?.abort()
+  productionRequest = undefined
+  productionLoading.value = false
+}
+
+async function refreshProduction() {
+  stopProduction()
+  if (!props.active) return
+  const request = new AbortController()
+  productionRequest = request
+  productionLoading.value = true
+  productionError.value = ''
+  try {
+    const result = await api<{ versionId: string; items: CanvasProductionItem[] }>(`${endpoint}/production`, {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]),
+    })
+    if (productionRequest !== request) return
+    if (result.versionId !== props.versionId) throw new ApiError(409, '任务结果与当前剧本版本不一致。')
+    const byShot = new Map<string, CanvasProductionItem[]>()
+    for (const item of result.items) {
+      if (!shotsById.value.has(item.shotId)) continue
+      const items = byShot.get(item.shotId) ?? []
+      items.push(item)
+      byShot.set(item.shotId, items)
+    }
+    production.value = byShot
+    if (result.items.some(item => item.state === 'queued' || item.state === 'running')) {
+      productionTimer = window.setTimeout(refreshProduction, 3500)
+    }
+  } catch (cause) {
+    if (productionRequest === request && !request.signal.aborted) {
+      productionError.value = cause instanceof ApiError ? cause.message : '暂时无法读取生成结果。'
+    }
+  } finally {
+    if (productionRequest === request) {
+      productionRequest = undefined
+      productionLoading.value = false
+    }
+  }
 }
 
 async function applyBoard(board: DirectorCanvasBoard) {
@@ -282,7 +330,11 @@ function addNewShotNodes() {
 watch(dirty, value => emit('unsaved', value), { flush: 'sync' })
 watch(flow.viewport, changeViewport)
 watch(() => props.active, async active => {
-  if (!active) return
+  if (!active) {
+    stopProduction()
+    return
+  }
+  void refreshProduction()
   await nextTick()
   if (dirty.value) addNewShotNodes()
   else await loadBoard()
@@ -290,6 +342,7 @@ watch(() => props.active, async active => {
 window.addEventListener('beforeunload', warnOnExit)
 onBeforeUnmount(() => {
   abort.abort()
+  stopProduction()
   window.removeEventListener('beforeunload', warnOnExit)
 })
 </script>
@@ -313,6 +366,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="canvas-actions">
+        <button type="button" class="button secondary" :disabled="productionLoading" @click="refreshProduction">
+          <RefreshCw :size="16" aria-hidden="true" /> 刷新生成结果
+        </button>
         <button type="button" class="button secondary" :disabled="!editEnabled || nodeCount < 2" @click="organize">
           <LayoutGrid :size="16" aria-hidden="true" /> 整理节点
         </button>
@@ -324,6 +380,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
+    <p v-if="productionError" class="feedback error" role="alert">{{ productionError }}</p>
     <div v-if="status || error" class="canvas-feedback">
       <p v-if="status" class="muted" role="status">{{ status }}</p>
       <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
@@ -339,7 +396,8 @@ onBeforeUnmount(() => {
         @init="initialize" @nodes-change="moveNodes" @connect="connect">
         <template #node-studio="{ data, selected }">
           <DirectorCanvasNodeCard :node="data" :title="nodeTitle(data)" :description="nodeDescription(data)"
-            :selected="selected" :archived="isArchivedShot(data)" @open-shot="emit('openShot', $event)" />
+            :selected="selected" :archived="isArchivedShot(data)" :project-id="projectId"
+            :production="data.kind === 'shot' ? production.get(data.shotId) : undefined" @open-shot="emit('openShot', $event)" />
         </template>
         <Background :gap="22" :size="1" />
         <MiniMap v-if="nodeCount" :pannable="editEnabled" :zoomable="editEnabled" :width="144" :height="92" />

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Handle, Position } from '@vue-flow/core'
 import { Clapperboard, Layers3, StickyNote } from '@lucide/vue'
-import type { DirectorCanvasNode } from '../../../shared/domain.js'
+import type { CanvasProductionItem, DirectorCanvasNode } from '../../../shared/domain.js'
 
 const props = defineProps<{
   node: DirectorCanvasNode
@@ -9,10 +9,19 @@ const props = defineProps<{
   description?: string
   selected: boolean
   archived?: boolean
+  projectId: string
+  production?: CanvasProductionItem[]
 }>()
 const emit = defineEmits<{ openShot: [shotId: string] }>()
 const labels = { shot: '镜头', asset: '资产版本', note: '便签' }
 const icons = { shot: Clapperboard, asset: Layers3, note: StickyNote }
+const states: Record<CanvasProductionItem['state'], string> = {
+  queued: '排队中', running: '生成中', succeeded: '已完成', failed: '失败', uncertain: '待核对', cancelled: '已取消',
+}
+
+function resultUrl(item: CanvasProductionItem) {
+  return `/api/projects/${encodeURIComponent(props.projectId)}/${item.kind === 'image' ? 'media' : 'videos'}/${encodeURIComponent(item.mediaId ?? '')}`
+}
 
 function openShot() {
   if (props.node.kind === 'shot') emit('openShot', props.node.shotId)
@@ -27,7 +36,20 @@ function openShot() {
       <span>{{ archived ? '已归档' : labels[node.kind] }}</span>
     </div>
     <strong>{{ title }}</strong>
-    <p v-if="description">{{ description }}</p>
+    <p v-if="description" :class="{ 'has-production': production?.length }">{{ description }}</p>
+    <div v-if="production?.length" class="canvas-production nodrag">
+      <div v-for="item in production" :key="item.kind" class="canvas-output">
+        <a v-if="item.mediaId && item.kind === 'image'" :href="resultUrl(item)" target="_blank" rel="noopener noreferrer" @click.stop>
+          <img :src="resultUrl(item)" :alt="item.official ? '正式图片' : '候选图片'" loading="lazy">
+        </a>
+        <div>
+          <span>{{ item.kind === 'image' ? '图片' : '视频' }} · {{ states[item.state] }}</span>
+          <a v-if="item.mediaId && item.kind === 'video'" :href="resultUrl(item)" target="_blank" rel="noopener noreferrer" @click.stop>
+            {{ item.official ? '正式视频' : '候选视频' }}
+          </a>
+        </div>
+      </div>
+    </div>
     <button v-if="node.kind === 'shot'" type="button" class="nodrag canvas-open-shot" @click.stop="openShot">打开镜头</button>
     <Handle type="source" :position="Position.Right" />
   </article>
@@ -71,4 +93,9 @@ function openShot() {
   font-size: 12px;
 }
 .canvas-open-shot:hover, .canvas-open-shot:focus-visible { text-decoration: underline; }
+.canvas-node p.has-production { -webkit-line-clamp: 1; }
+.canvas-production { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 11px; }
+.canvas-output { display: flex; gap: 4px; align-items: center; }
+.canvas-output a { display: block; color: var(--accent); }
+.canvas-output img { display: block; width: 44px; height: 33px; border-radius: 3px; object-fit: contain; }
 </style>

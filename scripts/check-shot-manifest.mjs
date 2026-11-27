@@ -401,6 +401,13 @@ try {
     assert.equal(selectedVideo.kind, 'video')
     assert.deepEqual((await json(candidatePath + '?kind=image', 200, owner)).selection, restored)
   }
+  const canvasProductionPath = path + '/canvas/' + version.id + '/production'
+  const canvasProduction = await json(canvasProductionPath, 200, owner)
+  assert.equal(canvasProduction.versionId, version.id)
+  assert.deepEqual(canvasProduction.items.find(item => item.shotId === shot.id && item.kind === 'image'), {
+    shotId: shot.id, kind: 'image', state: 'succeeded', mediaId: generated.imageResult.mediaId, official: true,
+  })
+  await json(canvasProductionPath, 404, outsider)
   if (pool) await verifyPersistence(projectId, shot.id, [first, second, video, edited], referenceMedia)
   console.log('SHOT-05 PASS: canonical manifests, verified media, world-state and revision pinning, concurrent replay, and immutable history.')
 } finally {

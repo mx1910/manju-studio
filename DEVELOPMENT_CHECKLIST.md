@@ -172,6 +172,8 @@
 
 专业画布正式接入 Toonflow v2.0.11 的 Dagre 自动排列实现，使用其对应版本的 Vue Flow 核心、背景和小地图组件。画布按正式剧本版本在 PostgreSQL 保存节点、连线和视口，镜头节点与简易导演台共用同一镜头 ID。独立实例验证了跨项目、跨版本访问隔离、乐观并发保护、历史归档、引用约束及原镜头和画布布局彼此独立。Edge 浏览器验证了拖拽、连线、便签、自动排列、重加载恢复、从节点打开同一镜头及未保存提示。生产构建保留许可文件。[画布验收脚本](scripts/check-director-canvas.mjs) · [上游排列源码](https://github.com/HBAI-Ltd/Toonflow-app/blob/0f6ecd9675e199f763c38fa6f2d638f5c40ef278/apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts) · [MIT 许可证](public/licenses/Toonflow-MIT.txt)
 
+镜头节点也可读取当前剧本版本的生成进度、正式结果和近期候选，支持在节点中预览图片、打开视频并回到对应镜头继续生成与审核。[画布结果验收](scripts/check-shot-manifest.mjs)
+
 ### SHOT-07 规则检查与人工一致性审核
 
 复核针对所选生产清单，核对原文和剧本版本、已审批的资产版本、锁定参考图、角色外观与剧情快照中的服装和道具归属。导演可记录人脸、造型、构图、动作连续性等人工问题。问题与对应清单关联，状态通过追加修订记录，过期页面提交冲突时需要重新加载。归档镜头保留历史复核并提供只读访问。类型检查和生产构建通过，运行联调按整体验收计划进行。[连续性验收脚本](scripts/check-shot-continuity.mjs)
