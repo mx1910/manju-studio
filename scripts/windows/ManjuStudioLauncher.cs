@@ -311,7 +311,8 @@ internal static class ManjuStudioLauncher
         private static readonly HashSet<string> DesktopConfigKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "MANJU_AGNES_API_KEY", "MANJU_AGNES_API_KEY_FILE", "MANJU_AGNES_IMAGE_UNITS",
-            "MANJU_AGNES_VIDEO_UNITS_PER_SECOND", "MANJU_AGNES_VIDEO_FLASH_UNITS_PER_SECOND"
+            "MANJU_AGNES_VIDEO_UNITS_PER_SECOND", "MANJU_AGNES_VIDEO_FLASH_UNITS_PER_SECOND",
+            "DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY_FILE", "DEEPSEEK_MODEL"
         };
 
         private readonly string appDirectory;
@@ -390,14 +391,14 @@ internal static class ManjuStudioLauncher
                 if (item.Length == 0 || item.StartsWith("#", StringComparison.Ordinal)) continue;
                 int delimiter = item.IndexOf('=');
                 string key = delimiter > 0 ? item.Substring(0, delimiter).Trim() : "";
-                if (!DesktopConfigKeys.Contains(key)) throw new InvalidOperationException("studio.env 包含不支持的设置，请核对 Agnes 配置。");
+                if (!DesktopConfigKeys.Contains(key)) throw new InvalidOperationException("studio.env 包含不支持的设置，请核对模型配置。");
                 string value = item.Substring(delimiter + 1).Trim();
                 if (value.Length >= 2 && ((value[0] == '\'' && value[value.Length - 1] == '\'')
                     || (value[0] == '"' && value[value.Length - 1] == '"')))
                     value = value.Substring(1, value.Length - 2);
-                if (key.Equals("MANJU_AGNES_API_KEY_FILE", StringComparison.OrdinalIgnoreCase) && value.Length != 0)
+                if (key.EndsWith("_FILE", StringComparison.OrdinalIgnoreCase) && value.Length != 0)
                     value = Path.GetFullPath(Path.Combine(DataDirectory, value));
-                if (config.ContainsKey(key)) throw new InvalidOperationException("studio.env 存在重复设置，请核对 Agnes 配置。");
+                if (config.ContainsKey(key)) throw new InvalidOperationException("studio.env 存在重复设置，请核对模型配置。");
                 if (value.IndexOf('\0') >= 0) throw new InvalidOperationException("studio.env 包含无效字符。");
                 config[key] = value;
             }
@@ -484,6 +485,7 @@ internal static class ManjuStudioLauncher
                 options.EnvironmentVariables["MANJU_HOST"] = "127.0.0.1";
                 options.EnvironmentVariables["MANJU_PORT"] = port.ToString();
                 options.EnvironmentVariables["MANJU_DESKTOP_CONTROL"] = "1";
+                options.EnvironmentVariables["MANJU_DESKTOP_SETTINGS_DIR"] = DataDirectory;
                 if (File.Exists(ffmpegExecutable)) options.EnvironmentVariables["MANJU_FFMPEG_PATH"] = ffmpegExecutable;
 
                 Volatile.Write(ref portInUse, 0);

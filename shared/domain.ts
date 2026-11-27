@@ -421,7 +421,20 @@ export interface Project extends ProjectSummary {
 
 export const outlineDuration = { min: 15, max: 300, default: 60 } as const
 
-export interface AddScriptInput { mode: ScriptMode; text: string; durationSeconds?: number }
+export interface AddScriptInput { mode: ScriptMode; text: string; durationSeconds?: number; textModel?: 'deepseek' }
+
+export interface DesktopModelSettings {
+  text: { keyConfigured: boolean; active: boolean; model: 'deepseek-flash' | 'deepseek-v4-pro' }
+  agnes: {
+    keyConfigured: boolean
+    active: boolean
+    imageUnits: number | null
+    videoFlashUnits: number | null
+    videoUnits: number | null
+  }
+  availableUnits: string
+  restartRequired: boolean
+}
 export const scriptDraftInputLimit = 8000
 export const scriptImportByteLimit = 2 * 1024 * 1024
 export interface AssetVersionInput { description: string; mediaIds?: string[]; profile?: AssetProfile }

@@ -2,10 +2,11 @@
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { Check, Clapperboard, Download, FileText, GitBranch, ListChecks, LockKeyhole, Pencil, Sparkles, Upload } from '@lucide/vue'
 import ScriptReviewPanel from './ScriptReviewPanel.vue'
+import type { TextProvider } from '../useWorkspace'
 import { outlineDuration } from '../../shared/domain'
 import type { AddScriptInput, Project, ScriptKind, ScriptMode, ScriptSegment } from '../../shared/domain'
 
-const props = defineProps<{ project: Project; busy: boolean }>()
+const props = defineProps<{ project: Project; busy: boolean; textProvider: TextProvider }>()
 const emit = defineEmits<{
   addScript: [input: AddScriptInput]
   resumeScript: [mode: Exclude<ScriptMode, 'import'>]
@@ -36,6 +37,7 @@ const segmentLabels: Record<ScriptSegment['kind'], string> = {
 }
 
 const mode = shallowRef<ScriptMode>('idea')
+const canUseDeepSeek = computed(() => mode.value !== 'import' && props.textProvider === 'deepseek')
 const inputs = reactive<Record<ScriptMode, string>>({ idea: '', outline: '', import: '' })
 const durationSeconds = shallowRef<number | ''>(outlineDuration.default)
 const text = computed({
@@ -78,13 +80,16 @@ watch(() => latest.value?.id, (id) => {
   editingId.value = ''
 })
 
-function submitSource() {
+function submitSource(event: SubmitEvent) {
   if (props.busy || !text.value.trim()) return
   const input: AddScriptInput = { mode: mode.value, text: text.value }
   if (input.mode === 'outline') {
     const duration = durationSeconds.value
     if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < outlineDuration.min || duration > outlineDuration.max) return
     input.durationSeconds = duration
+  }
+  if (canUseDeepSeek.value && event.submitter instanceof HTMLButtonElement && event.submitter.value === 'deepseek') {
+    input.textModel = 'deepseek'
   }
   emit('addScript', input)
 }
@@ -152,8 +157,13 @@ function saveEdit() {
             <FileText v-if="mode === 'import'" :size="17" /><Sparkles v-else :size="17" />
             {{ mode === 'import' ? '解析剧本' : '生成草稿' }}
           </button>
+          <button v-if="canUseDeepSeek" class="button secondary" type="submit" name="textModel" value="deepseek"
+            aria-describedby="deepseek-draft-note" :disabled="busy || !text.trim()">
+            <Sparkles :size="17" aria-hidden="true" /> 用 DeepSeek 生成
+          </button>
         </div>
       </div>
+      <p v-if="canUseDeepSeek" id="deepseek-draft-note" class="muted entry-hint">选择 DeepSeek 生成会发送本次输入，并使用已配置密钥的额度。</p>
     </form>
   </section>
 

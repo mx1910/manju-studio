@@ -142,11 +142,15 @@ async function addScript(
   record: ProjectState,
   mode: ScriptMode,
   text: string,
-  { filename, localOnly = false }: { filename?: string; localOnly?: boolean } = {},
+  { filename, localOnly = false, textModel, durationSeconds }: {
+    filename?: string; localOnly?: boolean; textModel?: 'deepseek'; durationSeconds?: number
+  } = {},
 ) {
   if (record.source) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
+  if (textModel === 'deepseek' && textProvider !== 'deepseek') throw new HttpError(503, '请先配置 DeepSeek 密钥。')
   const source: SourceScript = { id: randomUUID(), mode, text, filename, createdAt: new Date().toISOString() }
-  const generated = mode === 'import' || localOnly ? null : await expandWithDeepSeek(mode, text)
+  const generated = mode === 'import' || localOnly ? null
+    : await expandWithDeepSeek(mode, text, mode === 'outline' ? durationSeconds : undefined)
   const kind = mode === 'import' ? 'parsed' : generated ? 'generated' : 'template'
   record.versions.push(buildScriptVersion(source, kind, generated ?? undefined))
   record.source = source
@@ -437,17 +441,19 @@ projectRouter.get('/:id/media/:mediaId', async (req, res) => {
 })
 
 projectRouter.post('/:id/script', async (req, res) => {
-  const { mode, text, localOnly, durationSeconds } = z.object({
+  const { mode, text, localOnly, durationSeconds, textModel } = z.object({
     mode: z.enum(['import', 'outline', 'idea']),
     text: scriptText,
     localOnly: z.boolean().optional(),
     durationSeconds: z.number().int().min(outlineDuration.min).max(outlineDuration.max).optional(),
+    textModel: z.literal('deepseek').optional(),
   }).parse(req.body)
   if (mode !== 'import' && text.length > scriptDraftInputLimit) throw new HttpError(422, '一句话创意或大纲最长 8,000 字。')
+  if (textModel && (mode === 'import' || localOnly)) throw new HttpError(422, 'DeepSeek 生成仅适用于一句话创作和大纲扩写。')
   const user = res.locals.user as User
   const useWorkflow = mode === 'idea' ? !localOnly
     : mode === 'outline' && (localOnly || durationSeconds !== undefined || textProvider === 'local-template')
-  if (mode !== 'import' && useWorkflow) {
+  if (!textModel && mode !== 'import' && useWorkflow) {
     const id = uuid.safeParse(req.params.id)
     if (!id.success) throw new HttpError(404, '找不到这个项目。')
     await generateScriptDraft(id.data, user.id, mode, {
@@ -456,7 +462,7 @@ projectRouter.post('/:id/script', async (req, res) => {
     return res.status(201).json(await readOwnedProject(id.data, user.id))
   }
   res.status(201).json(await changeProject(req.params.id, user.id, async (record) => {
-    await addScript(record, mode, text, { localOnly })
+    await addScript(record, mode, text, { localOnly, textModel, durationSeconds })
     return true
   }))
 })

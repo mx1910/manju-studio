@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LayoutDashboard, ListChecks, LogOut, NotebookPen } from '@lucide/vue'
+import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LayoutDashboard, ListChecks, LogOut, NotebookPen, Settings } from '@lucide/vue'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
 import WorkspaceHome from './components/WorkspaceHome.vue'
@@ -8,6 +8,7 @@ import ScriptStudio from './components/ScriptStudio.vue'
 import AssetStudio from './components/AssetStudio.vue'
 import DirectorStudio from './components/DirectorStudio.vue'
 import GenerationTaskCenter from './components/GenerationTaskCenter.vue'
+import ModelSettings from './components/ModelSettings.vue'
 import { useWorkspace } from './useWorkspace'
 import type { StudioPage } from './useWorkspace'
 import { ApiError, api, json } from './api'
@@ -16,7 +17,7 @@ import type {
   ManifestCompileInput, ScriptMode, ShotOrderInput, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
 } from '../shared/domain'
 
-const { user, projects, archivedProjects, project, page, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
+const { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
   openProject, createProject, mutate, navigate } = useWorkspace()
 const sections = [
   { id: 'overview', label: '项目概览', description: '查看当前作品的剧本、资产和镜头制作情况。', icon: LayoutDashboard },
@@ -63,7 +64,7 @@ const requestDraft = (path: string, input: unknown) =>
   mutate(path, json('POST', input), '草案已生成，可以编辑或批准。', { refreshOnFailure: true })
 const addScript = (input: AddScriptInput) => {
   if (input.mode === 'import') return post('/script', input, '已保存原稿和剧本版本。')
-  return requestDraft('/script', input.mode === 'outline' ? { ...input, localOnly: true } : input)
+  return requestDraft('/script', input.mode === 'outline' && !input.textModel ? { ...input, localOnly: true } : input)
 }
 const resumeScript = (mode: Exclude<ScriptMode, 'import'>) => requestDraft(`/script/${mode}/resume`, {})
 const importFile = (file: File) => mutate(`/script/import?filename=${encodeURIComponent(file.name)}`, {
@@ -124,6 +125,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
       </button>
       <nav aria-label="工作台导航">
         <button class="nav-item" type="button" :aria-current="page === 'home' ? 'page' : undefined" :disabled="busy" @click="navigateTo('home')"><FolderOpen :size="17" /> 我的项目</button>
+        <button v-if="desktopModelSettings" class="nav-item" type="button" :aria-current="page === 'model-settings' ? 'page' : undefined" :disabled="busy" @click="navigateTo('model-settings')"><Settings :size="17" /> 模型设置</button>
         <div v-if="project" class="sidebar-project">
           <p>{{ project.title }}</p>
           <button v-for="section in sections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined"
@@ -146,6 +148,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
       </div>
       <WorkspaceHome v-if="page === 'home'" :projects="projects" :archived-projects="archivedProjects" :busy="busy"
         @create="createProject" @open="openProject" />
+      <ModelSettings v-else-if="page === 'model-settings' && desktopModelSettings" />
       <template v-else-if="project && activeSection">
         <header class="studio-header">
           <button class="breadcrumb" type="button" :disabled="busy" @click="navigateTo('home')"><ArrowLeft :size="15" /> 我的项目</button>
@@ -155,7 +158,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         </header>
         <ProjectOverview v-if="page === 'overview'" :key="project.id" :project="project" :busy="busy"
           @navigate="navigateTo" @archive="setProjectArchive" />
-        <ScriptStudio v-if="page === 'script'" :key="project.id" :project="project" :busy="busy"
+        <ScriptStudio v-if="page === 'script'" :key="project.id" :project="project" :busy="busy" :text-provider="textProvider"
           @add-script="addScript" @resume-script="resumeScript" @import-file="importFile" @add-version="addScriptVersion"
           @analyze="analyzeScript" @suggest="suggestScript" @decide-suggestion="decideScriptSuggestion"
           @approve="approveScript" @create-shots="createShots" />

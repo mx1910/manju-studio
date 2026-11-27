@@ -3,7 +3,7 @@ import { ApiConnectionError, ApiError, api, json } from './api'
 import type { Project, ProjectSummary, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
-export type StudioPage = 'home' | 'overview' | 'script' | 'assets' | 'director' | 'tasks'
+export type StudioPage = 'home' | 'overview' | 'script' | 'assets' | 'director' | 'tasks' | 'model-settings'
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
@@ -16,6 +16,7 @@ export function useWorkspace() {
   const project = shallowRef<Project | null>(null)
   const page = shallowRef<StudioPage>('home')
   const textProvider = shallowRef<TextProvider>('local-template')
+  const desktopModelSettings = shallowRef(false)
   const loading = shallowRef(true)
   const busy = shallowRef(false)
   const error = shallowRef('')
@@ -28,6 +29,7 @@ export function useWorkspace() {
     project.value = null
     page.value = 'home'
     textProvider.value = 'local-template'
+    desktopModelSettings.value = false
   }
 
   async function run(action: () => Promise<void>, signIn = false) {
@@ -55,11 +57,12 @@ export function useWorkspace() {
     const [list, archived, config] = await Promise.all([
       api<ProjectSummary[]>('/projects'),
       api<ProjectSummary[]>('/projects?archived=true'),
-      api<{ textProvider: TextProvider }>('/config'),
+      api<{ textProvider: TextProvider; desktopModelSettings?: boolean }>('/config'),
     ])
     projects.value = list
     archivedProjects.value = archived
     textProvider.value = config.textProvider
+    desktopModelSettings.value = config.desktopModelSettings === true
   }
 
   async function init() {
@@ -157,12 +160,12 @@ export function useWorkspace() {
   })
 
   function navigate(destination: StudioPage) {
-    if (project.value?.archivedAt && destination !== 'home' && destination !== 'overview') return
+    if (project.value?.archivedAt && destination !== 'home' && destination !== 'overview' && destination !== 'model-settings') return
     page.value = destination
     error.value = ''
     notice.value = ''
   }
 
-  return { user, projects, archivedProjects, project, page, textProvider, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
+  return { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
     openProject, createProject, mutate, navigate }
 }

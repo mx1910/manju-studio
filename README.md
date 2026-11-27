@@ -4,11 +4,13 @@
 
 ## Windows 试用版
 
-在 64 位 Windows 上双击 `ManjuStudio-0.1.2-Windows-x64-Setup.exe`。安装到当前 Windows 账号后会打开片场，后续可从开始菜单搜索「片场漫剧工作台」。片场界面优先使用独立的 Edge 应用窗口，也可以在浏览器打开。点击片场小窗口右上角的关闭按钮，会把它收起到 Windows 通知区域，已打开的页面可以继续使用。需要停止本地服务时，选择「退出片场」。
+在 64 位 Windows 上双击 `ManjuStudio-0.1.3-Windows-x64-Setup.exe`。安装到当前 Windows 账号后会打开片场，后续可从开始菜单搜索「片场漫剧工作台」。片场界面优先使用独立的 Edge 应用窗口，也可以在浏览器打开。点击片场小窗口右上角的关闭按钮，会把它收起到 Windows 通知区域，已打开的页面可以继续使用。需要停止本地服务时，选择「退出片场」。
 
 安装包内置运行环境、本地数据库和短片编码工具。注册账号、创建作品以及图片和视频的本地预览可直接使用。数据库和作品保存在 `%LOCALAPPDATA%\ManjuStudio\data`，重新安装保留这份数据。发布到公网的 SaaS 需要独立部署。
 
-Agnes 默认关闭。需要配置时，在数据目录的 `studio.env` 中填写服务端凭据和模型用量，再重新打开片场。片场本机版可使用 Agnes 分镜图和文生视频，外部视频参考链接需要由公开 HTTPS 部署提供。[Agnes 配置](#agnes-分镜图与短片)
+登录后从左侧打开「模型设置」。文本填 DeepSeek API Key，图片和视频共用一个 Agnes API Key，可分别启用图片和视频模型。保存后选择「退出片场」，再从开始菜单打开。需要试用图片和视频时，可为当前账号补充本机额度。模型供应商的实际费用以其账单为准。密钥保存在本机数据目录的 `studio.env` 文件中，设置页只显示配置状态。
+
+在编剧工作室输入一句话或大纲后，可主动选择「用 DeepSeek 生成」。图片和视频沿用导演工作室的模型选择和额度确认。片场本机版可使用 Agnes 分镜图和文生视频，带首帧或参考图的视频需要由公开 HTTPS 部署向 Agnes 提供限时素材链接。[Agnes 配置](#agnes-分镜图与短片) · [DeepSeek 选项](#deepseek-文本联调配置)
 
 从源代码重新打包时，先运行 `npm.cmd ci`。构建机需要 Windows x64 版 Node.js、PostgreSQL、FFmpeg 和 Visual C++ 运行库文件，构建脚本可从现有工具安装位置取用。生成的安装包在 `outputs/windows`。
 
@@ -108,7 +110,7 @@ npm.cmd run close:agnes-job -- PROJECT_UUID JOB_UUID --vendor-checked
 
 ## DeepSeek 文本联调配置
 
-工作台的一句话创作、大纲扩写和完整剧本分析使用本地流程。配置 `DEEPSEEK_API_KEY` 后，旧大纲接口请求在省略 `durationSeconds` 且未指定 `localOnly: true` 时仍会使用 DeepSeek。[DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)
+一句话创作、大纲扩写和完整剧本分析提供本地流程。配置 `DEEPSEEK_API_KEY` 后，可在编剧工作室主动选择 DeepSeek 生成草稿，支持 `deepseek-flash` 和 `deepseek-v4-pro`。旧大纲接口省略 `durationSeconds` 且未指定 `localOnly: true` 时也可走 DeepSeek。[DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)
 
 ## 当前开发范围
 
@@ -116,7 +118,7 @@ npm.cmd run close:agnes-job -- PROJECT_UUID JOB_UUID --vendor-checked
 
 自动排列移植自 Toonflow v2.0.11，使用该版本的 Vue Flow 和 Dagre 依赖。生产构建随附第三方许可文件。[Toonflow 排列源码](https://github.com/HBAI-Ltd/Toonflow-app/blob/0f6ecd9675e199f763c38fa6f2d638f5c40ef278/apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts) · [Toonflow MIT 许可证](public/licenses/Toonflow-MIT.txt)
 
-导演台支持确认本地占位图或演示短片任务、查看进度、比较候选、记录问题以及批准和回退正式版本。这两种本地生成选项用量为零。演示短片需要支持 H.264 编码的 FFmpeg，可用 PATH 或 `MANJU_FFMPEG_PATH` 提供。真实模型接入、会员方案和公网发布属于后续阶段。
+导演台支持确认本地占位图或演示短片任务、查看进度、比较候选、记录问题以及批准和回退正式版本。这两种本地生成选项用量为零。演示短片和成片导出需要支持 H.264 编码的 FFmpeg，可用 PATH 或 `MANJU_FFMPEG_PATH` 提供。Agnes 真实生成、会员方案和公网发布需要各自的配置和验收。
 
 ## 本机功能验收
 

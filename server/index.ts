@@ -5,6 +5,7 @@ import { startAgnesGenerationJobs } from './agnes-generation-jobs.ts'
 import { agnesMediaRouter } from './agnes-media.ts'
 import { authRouter, requireUser } from './auth.ts'
 import { migrate, pool } from './db.ts'
+import { desktopModelSettingsEnabled, desktopModelSettingsRouter } from './desktop-model-settings.ts'
 import { startGenerationRecovery } from './generation-worker.ts'
 import { handleError, sameOrigin } from './http.ts'
 import { startLocalGenerationJobs } from './local-generation-jobs.ts'
@@ -35,7 +36,10 @@ app.get('/api/health', async (_req, res) => {
   res.json({ status: 'ok' })
 })
 app.use('/api/auth', authRouter)
-app.get('/api/config', requireUser, (_req, res) => { res.json({ textProvider }) })
+app.get('/api/config', requireUser, (_req, res) => {
+  res.json({ textProvider, ...(desktopModelSettingsEnabled ? { desktopModelSettings: true } : {}) })
+})
+if (desktopModelSettingsEnabled) app.use('/api/desktop-settings/models', requireUser, desktopModelSettingsRouter)
 app.use('/api/provider-media/agnes', agnesMediaRouter)
 app.use('/api/projects', requireUser, projectRouter)
 app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
