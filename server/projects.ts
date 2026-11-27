@@ -17,6 +17,7 @@ import { generatedVideoRouter } from './generated-video.ts'
 import { HttpError } from './http.ts'
 import { findImage, MAX_ASSET_REFERENCES, MAX_MEDIA_SIZE, prepareImage, referenceImages, saveImage } from './media.ts'
 import { projectSummary, provisionProject } from './model/project-store.ts'
+import { readProjectExportActivity } from './project-export.ts'
 import type { ProjectRow } from './model/project-store.ts'
 import { readProjectState } from './model/read-project.ts'
 import type { ProjectState } from './model/read-project.ts'
@@ -296,6 +297,24 @@ projectRouter.get('/:id', async (req, res) => {
   const user = res.locals.user as User
   if (!uuid.safeParse(req.params.id).success) throw new HttpError(404, '找不到这个项目。')
   res.json(await readOwnedProject(req.params.id, user.id))
+})
+
+projectRouter.get('/:id/export', async (req, res) => {
+  const id = uuid.safeParse(req.params.id)
+  if (!id.success) throw new HttpError(404, '找不到这个项目。')
+  const { id: accountId } = res.locals.user as User
+  const receipt = await transaction(async (client) => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    const { rows: [row] } = await client.query<ProjectRow>(
+      `SELECT ${columns} FROM public.projects WHERE id = $1 AND owner_id = $2`, [id.data, accountId],
+    )
+    const state = await project(client, ownedRow(row))
+    return {
+      format: 'manju-studio-project-v1', exportedAt: new Date().toISOString(), project: state,
+      ...await readProjectExportActivity(client, state.id),
+    }
+  })
+  res.set('Content-Disposition', `attachment; filename="manju-project-${id.data}.json"`).json(receipt)
 })
 
 projectRouter.patch('/:id/default-style', async (req, res) => {

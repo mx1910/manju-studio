@@ -408,6 +408,18 @@ try {
     shotId: shot.id, kind: 'image', state: 'succeeded', mediaId: generated.imageResult.mediaId, official: true,
   })
   await json(canvasProductionPath, 404, outsider)
+  const exportResponse = await request(path + '/export', owner)
+  assert.equal(exportResponse.status, 200)
+  assert.match(exportResponse.headers.get('Content-Disposition') ?? '', /^attachment; filename="manju-project-/u)
+  const receipt = await exportResponse.json()
+  assert.equal(receipt.format, 'manju-studio-project-v1')
+  assert.equal(receipt.project.id, projectId)
+  assert.equal(receipt.project.source.text, script)
+  assert.deepEqual(receipt.project.manifests, [first, second, video, edited])
+  assert.equal(receipt.candidates.find(candidate => candidate.id === editedCandidateId).editSourceCandidateId, candidateId)
+  assert.equal(receipt.approvals.find(event => event.id === restored.id).current, true)
+  assert.equal(receipt.reviews.find(issue => issue.id === writtenIssue.issues[0].id).candidateId, candidateId)
+  await json(path + '/export', 404, outsider)
   if (pool) await verifyPersistence(projectId, shot.id, [first, second, video, edited], referenceMedia)
   console.log('SHOT-05 PASS: canonical manifests, verified media, world-state and revision pinning, concurrent replay, and immutable history.')
 } finally {

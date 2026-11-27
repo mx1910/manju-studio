@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, ListChecks, LogOut, NotebookPen } from '@lucide/vue'
+import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LayoutDashboard, ListChecks, LogOut, NotebookPen } from '@lucide/vue'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
 import WorkspaceHome from './components/WorkspaceHome.vue'
+import ProjectOverview from './components/ProjectOverview.vue'
 import ScriptStudio from './components/ScriptStudio.vue'
 import AssetStudio from './components/AssetStudio.vue'
 import DirectorStudio from './components/DirectorStudio.vue'
@@ -18,6 +19,7 @@ import type {
 const { user, projects, project, page, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
   openProject, createProject, mutate, navigate } = useWorkspace()
 const sections = [
+  { id: 'overview', label: '项目概览', description: '查看当前作品的剧本、资产和镜头制作情况。', icon: LayoutDashboard },
   { id: 'script', label: '智能编剧', description: '整理创意和剧本，确认用于制作的版本。', icon: NotebookPen },
   { id: 'assets', label: '资产工作室', description: '维护角色、外观、场景、道具和画风。', icon: Layers3 },
   { id: 'director', label: '导演工作室', description: '编辑镜头、绑定资产版本并保存镜头生产清单。', icon: Film },
@@ -148,6 +150,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           <h1>{{ activeSection.label }}</h1>
           <p>{{ activeSection.description }}</p>
         </header>
+        <ProjectOverview v-if="page === 'overview'" :key="project.id" :project="project" :busy="busy" @navigate="navigateTo" />
         <ScriptStudio v-if="page === 'script'" :key="project.id" :project="project" :busy="busy"
           @add-script="addScript" @resume-script="resumeScript" @import-file="importFile" @add-version="addScriptVersion"
           @analyze="analyzeScript" @suggest="suggestScript" @decide-suggestion="decideScriptSuggestion"

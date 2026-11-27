@@ -3,7 +3,7 @@ import { ApiError, api, json } from './api'
 import type { Project, ProjectSummary, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
-export type StudioPage = 'home' | 'script' | 'assets' | 'director' | 'tasks'
+export type StudioPage = 'home' | 'overview' | 'script' | 'assets' | 'director' | 'tasks'
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
@@ -85,7 +85,7 @@ export function useWorkspace() {
     projects.value = [summary, ...projects.value.filter((item) => item.id !== id)]
   }
 
-  const openProject = (id: string, destination: StudioPage = 'script') => run(async () => {
+  const openProject = (id: string, destination: StudioPage = 'overview') => run(async () => {
     project.value = await api<Project>(`/projects/${id}`)
     page.value = destination
   })
