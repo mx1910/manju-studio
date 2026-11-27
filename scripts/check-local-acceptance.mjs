@@ -61,8 +61,22 @@ function launch(args, env, showOutput) {
 async function stopChild(processHandle) {
   if (!processHandle) return
   const { child, finished } = processHandle
-  if (child.exitCode === null && child.signalCode === null) child.kill()
-  await finished
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const exitedWithin = async milliseconds => {
+    let timer
+    try {
+      return await Promise.race([
+        finished.then(() => true),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), milliseconds) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  child.kill()
+  if (await exitedWithin(45_000)) return
+  child.kill('SIGKILL')
+  if (!await exitedWithin(5_000)) throw new Error('An isolated acceptance process could not be stopped.')
 }
 
 async function serve(env, port, processes) {
@@ -106,7 +120,7 @@ async function runCheck(name, admin) {
   const processes = {}
   const timeout = AbortSignal.any([cancellation.signal, AbortSignal.timeout(name === 'shot-manifest' ? 300_000 : 180_000)])
   const killCheck = () => processes.check?.child.kill()
-  await admin.query(`CREATE DATABASE "${database}"`)
+  await admin.query(`CREATE DATABASE "${database}" TEMPLATE template0`)
   try {
     const origin = await serve(env, port, processes)
     timeout.throwIfAborted()
@@ -121,8 +135,9 @@ async function runCheck(name, admin) {
     assert.equal(result.code, 0, `Local acceptance check failed for ${name}.`)
   } finally {
     timeout.removeEventListener('abort', killCheck)
-    await stopChild(processes.check)
-    await stopChild(processes.app)
+    const stopped = await Promise.allSettled([stopChild(processes.check), stopChild(processes.app)])
+    const shutdownFailure = stopped.find(result => result.status === 'rejected')
+    if (shutdownFailure) throw shutdownFailure.reason
     assert.match(database, /^manju_acceptance_[0-9a-f]{32}$/u)
     await admin.query(`DROP DATABASE "${database}"`)
   }
