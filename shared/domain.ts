@@ -212,6 +212,21 @@ export interface ShotCandidate {
   kind: GenerationJob['kind']
   createdAt: string
   localPlaceholder?: true
+  sourceCandidateId?: string
+}
+
+export interface ImageEditRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface ShotLocalImageEdit {
+  sourceCandidateId: string
+  assetId: string
+  region: ImageEditRegion
+  instruction: string
 }
 
 export interface ShotCandidatePage {

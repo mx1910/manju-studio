@@ -1,14 +1,16 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import type { ShotManifest } from '../shared/domain.ts'
+import type { ImageEditRegion, ShotManifest } from '../shared/domain.ts'
 import { pool } from './db.ts'
 import { saveGeneratedVideo } from './generated-video.ts'
 import { claimLocalGenerationJob, finishGenerationJob, recordGenerationSubmission } from './generation-worker.ts'
 import type { ClaimedJob } from './generation-worker.ts'
 import { HttpError } from './http.ts'
 import { localImageModelId, localImageProvider } from './local-image-provider.ts'
+import { renderLocalImageRegion } from './local-image-region.ts'
 import { isLocalVideoAvailable, localVideoModelId, localVideoProviderId, renderLocalVideo } from './local-video-provider.ts'
 import { prepareImage, saveGeneratedImage } from './media.ts'
+import { localImageEditModelId } from './shot-image-edits.ts'
 import { verifyShotManifestHash } from './shot-manifest.ts'
 
 const pollIntervalMs = 750
@@ -62,6 +64,39 @@ async function renderImageJob(job: ClaimedJob, manifest: ShotManifest): Promise<
 async function renderVideoJob(job: ClaimedJob, manifest: ShotManifest): Promise<LocalResult> {
   const { taskId, bytes } = await renderLocalVideo(manifest, job.jobId, AbortSignal.timeout(40_000))
   return { taskId, save: (client, projectId) => saveGeneratedVideo(client, projectId, bytes) }
+}
+
+async function renderRegionJob(job: ClaimedJob, manifest: ShotManifest): Promise<LocalResult> {
+  const { rows: [source] } = await pool.query<{
+    region: ImageEditRegion; asset_id: string; content: Buffer; size_bytes: string; sha256: string
+  }>(`
+    SELECT edit.region, edit.asset_id, bytes.content, media.size_bytes, media.sha256
+    FROM manju_domain.generation_image_edits edit
+    JOIN manju_domain.shot_candidates candidate
+      ON (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.id)
+       = (edit.project_id, edit.episode_id, edit.shot_id, edit.source_candidate_id)
+    JOIN manju_domain.generation_jobs source_job
+      ON (source_job.project_id, source_job.episode_id, source_job.shot_id, source_job.id)
+       = (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.job_id)
+    JOIN manju_domain.media_files media ON (media.project_id, media.id) = (candidate.project_id, candidate.media_id)
+    JOIN public.project_media bytes ON (bytes.project_id, bytes.id) = (media.project_id, media.id)
+    WHERE (edit.project_id, edit.episode_id, edit.shot_id, edit.job_id) = ($1, $2, $3, $4)
+      AND source_job.manifest_id = $5 AND candidate.kind = 'image' AND media.mime_type = 'image/png'
+  `, [job.projectId, job.episodeId, job.shotId, job.jobId, job.manifestId])
+  if (!source || !manifest.generation?.scope.changeableAssetIds.includes(source.asset_id)
+    || source.content.length !== Number(source.size_bytes)
+    || createHash('sha256').update(source.content).digest('hex') !== source.sha256) {
+    throw new Error('Local edit source could not be verified.')
+  }
+  const content = await renderLocalImageRegion(source.content, source.region, AbortSignal.timeout(10_000))
+  const image = prepareImage(`shot-${job.shotId}-region.png`, content)
+  return {
+    taskId: `local-image-region-v1.${job.jobId}`,
+    async save(client, projectId) {
+      await saveGeneratedImage(client, projectId, image)
+      return image.metadata.id
+    },
+  }
 }
 
 async function executeNext(worker: LocalWorker): Promise<boolean> {
@@ -138,5 +173,8 @@ export function startLocalGenerationJobs(): () => Promise<void> {
   const stopVideos = startWorker({
     kind: 'video', providerId: localVideoProviderId, modelId: localVideoModelId, leaseMs: 60_000, render: renderVideoJob,
   })
-  return async () => { await Promise.all([stopImages(), stopVideos()]) }
+  const stopRegionEdits = startWorker({
+    kind: 'image', providerId: localImageProvider.id, modelId: localImageEditModelId, leaseMs: 30_000, render: renderRegionJob,
+  })
+  return async () => { await Promise.all([stopImages(), stopVideos(), stopRegionEdits()]) }
 }

@@ -43,7 +43,7 @@ export const knownLocalApprovalQuery = `
   SELECT 1 FROM manju_domain.generation_job_approvals approval
   WHERE (approval.project_id, approval.job_id) = (job.project_id, job.id)
     AND approval.provider_id = 'local'
-    AND ((job.kind = 'image' AND approval.model_id = 'placeholder')
+    AND ((job.kind = 'image' AND approval.model_id IN ('placeholder', 'image-region-placeholder'))
       OR (job.kind = 'video' AND approval.model_id = 'video-placeholder'))`
 
 function checkJobKey({ projectId, jobId }: JobKey) {

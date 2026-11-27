@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { ShotCandidate, ShotCandidatePage } from '../../../shared/domain.js'
 import { ApiError, api } from '../../api'
 
-const props = defineProps<{ projectId: string; shotId: string; refreshVersion: number }>()
-const emit = defineEmits<{ review: [candidate: ShotCandidate] }>()
+const props = defineProps<{ projectId: string; shotId: string; refreshVersion: number; archived?: boolean }>()
+const emit = defineEmits<{ review: [candidate: ShotCandidate]; edit: [candidate: ShotCandidate] }>()
 
 const kinds = [
   { value: 'image', label: '图片' },
@@ -150,7 +150,11 @@ onBeforeUnmount(() => {
           <video v-else :src="mediaUrl(item)" :aria-label="index === 0 ? '候选视频 A' : '候选视频 B'" controls playsinline preload="metadata" />
           <figcaption class="candidate-caption">
             <span>{{ optionLabels.get(item.id) }}</span>
-            <button type="button" class="button secondary" @click="emit('review', item)">复核该候选</button>
+            <div class="candidate-controls">
+              <button type="button" class="button secondary" @click="emit('review', item)">复核该候选</button>
+              <button v-if="!archived && item.kind === 'image' && item.localPlaceholder" type="button"
+                class="button secondary" @click="emit('edit', item)">局部修改</button>
+            </div>
           </figcaption>
         </figure>
       </div>

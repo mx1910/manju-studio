@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { Router } from 'express'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import type { GenerationJob, User } from '../shared/domain.ts'
+import type { GenerationJob, ShotLocalImageEdit, User } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
 import { recordProjectEvent } from './audit.ts'
 import { transaction } from './db.ts'
@@ -32,6 +33,7 @@ type GenerationApproval = {
   providerId: string
   modelId: string
   manifestHash: string
+  edit?: ShotLocalImageEdit
   checkCurrentQuote: (client: PoolClient) => Promise<void>
 }
 type JobRow = {
@@ -97,6 +99,7 @@ async function enqueueGenerationJob(submission: Submission, approval?: Generatio
   const parsed = submissionSchema.safeParse(submission)
   if (!parsed.success) throw new HttpError(400, '生成任务参数无效。')
   const input = parsed.data
+  if (approval?.edit && input.kind !== 'image') throw new HttpError(422, '此局部修改需要图片任务。')
   return transaction(async (client) => {
     await requireOwner(client, input.projectId, input.userId)
     await client.query('INSERT INTO manju_domain.generation_budgets (account_id) VALUES ($1) ON CONFLICT DO NOTHING', [input.userId])
@@ -116,6 +119,13 @@ async function enqueueGenerationJob(submission: Submission, approval?: Generatio
         || approved?.provider_id !== approval?.providerId || approved?.model_id !== approval?.modelId
         || approved?.manifest_sha256 !== approval?.manifestHash) {
         throw new HttpError(409, '任务标识已用于另一份生成请求。')
+      }
+      if (approval?.edit) {
+        const { rows: [storedEdit] } = await client.query<ShotLocalImageEdit>(`
+          SELECT source_candidate_id AS "sourceCandidateId", asset_id AS "assetId", region, instruction
+          FROM manju_domain.generation_image_edits WHERE project_id = $1 AND job_id = $2
+        `, [input.projectId, existing.id])
+        if (!isDeepStrictEqual(storedEdit, approval.edit)) throw new HttpError(409, '任务标识已用于另一份局部修改。')
       }
       return view(existing)
     }
@@ -163,6 +173,14 @@ async function enqueueGenerationJob(submission: Submission, approval?: Generatio
          VALUES ($1, $2, $3, $4, $5)`,
         [input.projectId, job.id, approval.providerId, approval.modelId, approval.manifestHash],
       )
+      if (approval.edit) {
+        const { sourceCandidateId, assetId, region, instruction } = approval.edit
+        await client.query(`
+          INSERT INTO manju_domain.generation_image_edits
+            (project_id, episode_id, shot_id, job_id, source_candidate_id, asset_id, region, instruction)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `, [input.projectId, input.episodeId, input.shotId, job.id, sourceCandidateId, assetId, JSON.stringify(region), instruction])
+      }
     }
     await recordProjectEvent(client, input.projectId, input.userId, {
       action: 'generation.submitted', subjectId: job.id, facts: { manifestId: input.manifestId },

@@ -45,6 +45,18 @@ function pngChunk(type: 'IHDR' | 'IDAT' | 'IEND', data: Buffer) {
   return result
 }
 
+export async function encodeLocalRgbPng(width: number, height: number, pixels: Buffer, signal: AbortSignal): Promise<Buffer> {
+  signal.throwIfAborted()
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  header[9] = 2
+  const data = await compress(pixels)
+  signal.throwIfAborted()
+  return Buffer.concat([pngSignature, pngChunk('IHDR', header), pngChunk('IDAT', data), pngChunk('IEND', Buffer.alloc(0))])
+}
+
 async function renderPlaceholder({ requestId, aspect, seed }: LocalTask, signal: AbortSignal): Promise<Buffer> {
   const [width, height] = dimensions[aspect]
   const stride = width * 3 + 1
@@ -91,14 +103,7 @@ async function renderPlaceholder({ requestId, aspect, seed }: LocalTask, signal:
   const barLength = unit * (5 + (variation[1] % 7))
   paint(centerX - Math.floor(barLength / 2), letterY + 8 * letterPixels + unit, barLength, Math.floor(unit / 3), accent)
 
-  const header = Buffer.alloc(13)
-  header.writeUInt32BE(width, 0)
-  header.writeUInt32BE(height, 4)
-  header[8] = 8
-  header[9] = 2
-  const data = await compress(pixels)
-  signal.throwIfAborted()
-  return Buffer.concat([pngSignature, pngChunk('IHDR', header), pngChunk('IDAT', data), pngChunk('IEND', Buffer.alloc(0))])
+  return encodeLocalRgbPng(width, height, pixels, signal)
 }
 
 export const localImageProvider: ImageProvider = {

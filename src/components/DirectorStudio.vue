@@ -9,6 +9,7 @@ import { deriveSceneWorldState } from '../../shared/world-state.js'
 import DirectorBindingConstraints from './director/DirectorBindingConstraints.vue'
 import DirectorCandidateGallery from './director/DirectorCandidateGallery.vue'
 import DirectorContinuityReview from './director/DirectorContinuityReview.vue'
+import DirectorImageRegionEditor from './director/DirectorImageRegionEditor.vue'
 import DirectorManifest from './director/DirectorManifest.vue'
 import DirectorPreview from './director/DirectorPreview.vue'
 import DirectorShotStrip from './director/DirectorShotStrip.vue'
@@ -51,6 +52,7 @@ const assetToBind = shallowRef('')
 const formError = shallowRef('')
 const candidateRefresh = shallowRef(0)
 const reviewCandidate = shallowRef<ShotCandidate>()
+const editCandidate = shallowRef<ShotCandidate>()
 const drafts = reactive(new Map<string, UpdateShotInput>())
 
 const approvedVersion = computed(() =>
@@ -202,6 +204,7 @@ const manifests = computed(() => props.project.manifests.filter((entry) =>
   entry.shot.id === selectedShot.value?.id,
 ).reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
 const candidateReviewManifest = computed(() => manifests.value.find((entry) => entry.id === reviewCandidate.value?.manifestId))
+const candidateEditManifest = computed(() => manifests.value.find((entry) => entry.id === editCandidate.value?.manifestId))
 const dirtyShotIds = computed(() => new Set(props.project.shots.filter((shot) => {
   if (shot.archivedAt) return false
   const entry = drafts.get(shot.id)
@@ -299,7 +302,10 @@ watch(() => props.project.shots, (shots, previousShots) => {
 })
 
 watch(selectedShot, (shot, previous) => {
-  if (shot?.id !== previous?.id) reviewCandidate.value = undefined
+  if (shot?.id !== previous?.id) {
+    reviewCandidate.value = undefined
+    editCandidate.value = undefined
+  }
   if (!shot) return
   if (shot.id !== previous?.id) {
     assetToBind.value = ''
@@ -659,7 +665,11 @@ function toggleShotArchive() {
           />
         </div>
         <DirectorCandidateGallery class="director-candidates" :key="`candidates-${selectedShot.id}`"
-          :project-id="project.id" :shot-id="selectedShot.id" :refresh-version="candidateRefresh" @review="reviewCandidate = $event" />
+          :project-id="project.id" :shot-id="selectedShot.id" :refresh-version="candidateRefresh" :archived="Boolean(selectedShot.archivedAt)"
+          @review="reviewCandidate = $event" @edit="editCandidate = $event" />
+        <DirectorImageRegionEditor v-if="editCandidate && candidateEditManifest && !selectedShot.archivedAt"
+          class="director-candidates" :key="editCandidate.id" :project-id="project.id" :manifest="candidateEditManifest"
+          :candidate="editCandidate" :busy="busy || dirty" @close="editCandidate = undefined" @result-ready="candidateRefresh += 1" />
         <div v-if="reviewCandidate && candidateReviewManifest" class="director-candidates candidate-review-panel">
           <div class="candidate-review-heading">
             <span>候选 {{ reviewCandidate.id.slice(0, 8) }}</span>

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ShotCandidate, ShotCandidatePage, User } from '../shared/domain.ts'
 import { pool } from './db.ts'
 import { HttpError } from './http.ts'
+import { requestLocalImageEdit } from './shot-image-edits.ts'
 
 const uuid = z.uuid().transform((value) => value.toLowerCase())
 const scope = z.object({ id: uuid, shotId: uuid })
@@ -11,7 +12,9 @@ const listQuery = z.strictObject({
   before: z.string().regex(/^[1-9]\d{0,9}$/u).transform(Number).pipe(z.number().int().max(2147483647)).optional(),
 })
 const pageSize = 30
-type CandidateRow = { candidate: (ShotCandidate & { ordinal: number; local: boolean }) | null }
+type CandidateRow = { candidate: (Omit<ShotCandidate, 'sourceCandidateId'> & {
+  ordinal: number; local: boolean; sourceCandidateId: string | null
+}) | null }
 
 export const shotCandidatesRouter = Router({ mergeParams: true })
 
@@ -28,6 +31,7 @@ shotCandidatesRouter.get('/', async (req, res) => {
     LEFT JOIN LATERAL (
       SELECT candidate.id, candidate.job_id AS "jobId", job.manifest_id AS "manifestId",
              candidate.media_id AS "mediaId", candidate.kind, media.created_at AS "createdAt",
+             edits.source_candidate_id AS "sourceCandidateId",
              media.ordinal, COALESCE(approval.provider_id = 'local', false) AS local
       FROM manju_domain.shot_candidates candidate
       JOIN manju_domain.generation_jobs job
@@ -37,6 +41,8 @@ shotCandidatesRouter.get('/', async (req, res) => {
         ON (media.project_id, media.id) = (candidate.project_id, candidate.media_id)
       LEFT JOIN manju_domain.generation_job_approvals approval
         ON (approval.project_id, approval.job_id) = (job.project_id, job.id)
+      LEFT JOIN manju_domain.generation_image_edits edits
+        ON (edits.project_id, edits.job_id) = (job.project_id, job.id)
       WHERE (candidate.project_id, candidate.episode_id, candidate.shot_id) = (shot.project_id, shot.episode_id, shot.id)
         AND ($4::text IS NULL OR candidate.kind = $4) AND ($5::integer IS NULL OR media.ordinal < $5)
       ORDER BY media.ordinal DESC, candidate.id DESC
@@ -49,10 +55,12 @@ shotCandidatesRouter.get('/', async (req, res) => {
   const page = rows.slice(0, pageSize).flatMap(({ candidate }) => candidate ? [candidate] : [])
   const result: ShotCandidatePage = {
     shotId,
-    candidates: page.map(({ ordinal: _ordinal, local, ...candidate }) => ({
-      ...candidate, ...(local ? { localPlaceholder: true } : {}),
+    candidates: page.map(({ ordinal: _ordinal, local, sourceCandidateId, ...candidate }) => ({
+      ...candidate, ...(local ? { localPlaceholder: true } : {}), ...(sourceCandidateId ? { sourceCandidateId } : {}),
     })),
     nextBefore: rows.length > pageSize ? page.at(-1)?.ordinal ?? null : null,
   }
   res.json(result)
 })
+
+shotCandidatesRouter.post('/:candidateId/local-edit', requestLocalImageEdit)

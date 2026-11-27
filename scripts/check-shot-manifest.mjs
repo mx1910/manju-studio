@@ -279,6 +279,28 @@ try {
   assert.equal(writtenIssue.issues[0].candidateId, candidateId)
   assert.deepEqual(await json(reviewPath + '/issues', 200, owner, candidateIssue), writtenIssue)
   assert.deepEqual(await json(candidateReviewPath, 200, owner), writtenIssue)
+  const originalPixels = Buffer.from(await output.arrayBuffer())
+  const editPath = candidatePath + '/' + candidateId + '/local-edit'
+  const edit = {
+    manifestId: first.id, manifestHash: first.hash, requestId: randomUUID(), assetId: character.id,
+    region: { x: 20, y: 25, width: 30, height: 20 }, instruction: '检查所选角色在该区域的局部修改。',
+  }
+  await json(editPath, 404, outsider, edit)
+  await json(editPath, 400, owner, { ...edit, region: { ...edit.region, x: 90 } })
+  await json(editPath, 422, owner, { ...edit, assetId: prop.id })
+  const editedImage = await waitForJob(path, owner, await json(editPath, 200, owner, edit))
+  assert.equal(editedImage.state, 'succeeded')
+  assert.equal(editedImage.actualUnits, 0)
+  assert.notEqual(editedImage.imageResult.mediaId, generated.imageResult.mediaId)
+  assert.deepEqual(await json(editPath, 200, owner, edit), editedImage)
+  await json(editPath, 409, owner, { ...edit, instruction: '请求编号重复但内容不同。' })
+  const imageHistory = await json(candidatePath + '?kind=image', 200, owner)
+  assert.equal(imageHistory.candidates.length, 2)
+  assert.equal(imageHistory.candidates[0].sourceCandidateId, candidateId)
+  assert.equal(imageHistory.candidates[0].manifestId, first.id)
+  assert.deepEqual(imageHistory.candidates[1], imageCandidates.candidates[0])
+  const sourceAfterEdit = await request(outputPath, owner)
+  assert.deepEqual(Buffer.from(await sourceAfterEdit.arrayBuffer()), originalPixels)
 
   await confirm({ position: 'right', detail: '转到车厢侧' })
   const secondProject = await compile()
@@ -327,7 +349,7 @@ try {
     assert.equal(videoCandidates.candidates.length, 1)
     assert.equal(videoCandidates.candidates[0].jobId, finished.id)
     assert.equal(videoCandidates.candidates[0].mediaId, finished.videoResult.mediaId)
-    assert.deepEqual(await json(candidatePath + '?kind=image', 200, owner), imageCandidates)
+    assert.deepEqual(await json(candidatePath + '?kind=image', 200, owner), imageHistory)
     const videoOutputPath = path + '/videos/' + finished.videoResult.mediaId
     await request(videoOutputPath, outsider).then(response => assert.equal(response.status, 404))
     const head = await request(videoOutputPath, owner, undefined, 'HEAD')
