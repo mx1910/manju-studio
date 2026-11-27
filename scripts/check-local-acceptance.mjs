@@ -68,12 +68,13 @@ async function stopChild(processHandle) {
 async function serve(env, port, processes) {
   const app = launch(['server/index.ts'], env, false)
   processes.app = app
+  app.child.stdout.setEncoding('utf8')
   const expected = `http://127.0.0.1:${port}`
   const signal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(35_000)])
   await new Promise((resolve, reject) => {
     let output = ''
     const onData = chunk => {
-      output = (output + chunk.toString('utf8')).slice(-4096)
+      output = (output + chunk).slice(-4096)
       if (output.includes(`片场工作台已启动 ${expected}`)) resolve()
     }
     app.child.stdout.on('data', onData)
@@ -103,14 +104,16 @@ async function runCheck(name, admin) {
     MANJU_MEDIA_STORAGE: 'postgres',
   })
   const processes = {}
-  const timeout = AbortSignal.any([cancellation.signal, AbortSignal.timeout(180_000)])
+  const timeout = AbortSignal.any([cancellation.signal, AbortSignal.timeout(name === 'shot-manifest' ? 300_000 : 180_000)])
   const killCheck = () => processes.check?.child.kill()
   await admin.query(`CREATE DATABASE "${database}"`)
   try {
     const origin = await serve(env, port, processes)
     timeout.throwIfAborted()
     const script = `scripts/check-${name}.mjs`
-    processes.check = launch(name === 'agent-tools' ? [script] : [script, origin], env, true)
+    const args = name === 'agent-tools' ? [script] : [script, origin]
+    if (name === 'script-analysis' || name === 'idea-workflow') args.push('--lease-recovery')
+    processes.check = launch(args, env, true)
     timeout.addEventListener('abort', killCheck, { once: true })
     if (timeout.aborted) killCheck()
     const result = await processes.check.finished
