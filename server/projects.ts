@@ -7,6 +7,7 @@ import type {
   Shot, ShotAssetBinding, ShotManifest, SourceScript, User,
 } from '../shared/domain.ts'
 import { assetReferenceViewKinds, outlineDuration, scriptDraftInputLimit } from '../shared/domain.ts'
+import { assetImageJobsRouter } from './asset-image-jobs.ts'
 import { generateAssetRequirements } from './asset-requirements.ts'
 import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
 import { pool, transaction } from './db.ts'
@@ -302,6 +303,7 @@ projectRouter.use('/:id/shots/:shotId/review', shotContinuityRouter)
 projectRouter.use('/:id/shots/:shotId/candidates', shotCandidatesRouter)
 projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
 projectRouter.use('/:id/shots/:shotId/video-plan', shotVideoPlanRouter)
+projectRouter.use('/:id/assets/:assetId/reference-images', assetImageJobsRouter)
 projectRouter.use('/:id/videos', generatedVideoRouter)
 projectRouter.use('/:id/final-video', finalVideoRouter)
 projectRouter.use('/:id/generation/jobs', generationJobsRouter)

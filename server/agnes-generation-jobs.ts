@@ -6,7 +6,7 @@ import { signedAgnesMediaUrl } from './agnes-media.ts'
 import {
   agnesVideoModelOptions, agnesVideoReferences, downloadAgnesVideo, readAgnesVideoStatus, submitAgnesVideo,
 } from './agnes-video-provider.ts'
-import { AgnesHttpError, AgnesOutputError, agnesConfig, agnesProviderId, agnesVideoFlashModelId, agnesVideoModelId, agnesVideoPollWindowMs } from './agnes.ts'
+import { AgnesOutputError, agnesConfig, agnesProviderId, agnesVideoFlashModelId, agnesVideoModelId, agnesVideoPollWindowMs, isAgnesSubmissionRefused } from './agnes.ts'
 import { pool } from './db.ts'
 import { saveGeneratedVideo } from './generated-video.ts'
 import { loadApprovedGeneration, writeGenerationCandidate } from './generation-artifacts.ts'
@@ -25,7 +25,6 @@ const imageRequestMs = 180_000
 const videoRequestMs = 20_000
 const imageLeaseMs = imageRequestMs + 30_000
 const videoLeaseMs = 65_000
-const refusedSubmissionStatuses = new Set([400, 401, 402, 403, 413, 415, 422, 429])
 type ApprovedManifest = ShotManifest & {
   generation: NonNullable<ShotManifest['generation']>
   referenceMedia: NonNullable<ShotManifest['referenceMedia']>
@@ -58,7 +57,7 @@ function failBeforeSubmission(job: ClaimedJob) {
 }
 
 async function handleSubmissionError(job: ClaimedJob, error: unknown) {
-  if (error instanceof AgnesHttpError && refusedSubmissionStatuses.has(error.status)) {
+  if (isAgnesSubmissionRefused(error)) {
     await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'execution_failed' })
     return
   }

@@ -22,16 +22,25 @@ export const readGenerationUsage: RequestHandler = async (req, res) => {
     FROM public.projects project
     LEFT JOIN manju_domain.generation_budgets budget ON budget.account_id = project.owner_id
     CROSS JOIN LATERAL (
-      SELECT COALESCE(SUM(settlement.actual_units) FILTER (WHERE job.kind = 'image'), 0)::text AS image_used,
-             COALESCE(SUM(settlement.actual_units) FILTER (WHERE job.kind = 'video'), 0)::text AS video_used,
+      SELECT COALESCE(SUM(job.actual_units) FILTER (WHERE job.kind = 'image'), 0)::text AS image_used,
+             COALESCE(SUM(job.actual_units) FILTER (WHERE job.kind = 'video'), 0)::text AS video_used,
              COALESCE(SUM(job.reserved_units) FILTER (WHERE job.kind = 'image' AND job.state IN ('queued', 'running', 'uncertain')), 0)::text AS image_reserved,
              COALESCE(SUM(job.reserved_units) FILTER (WHERE job.kind = 'video' AND job.state IN ('queued', 'running', 'uncertain')), 0)::text AS video_reserved,
              (COUNT(*) FILTER (WHERE job.kind = 'image'))::text AS image_count,
              (COUNT(*) FILTER (WHERE job.kind = 'video'))::text AS video_count
-      FROM manju_domain.generation_jobs job
-      LEFT JOIN manju_domain.generation_settlements settlement
-        ON (settlement.project_id, settlement.job_id) = (job.project_id, job.id)
-      WHERE job.project_id = project.id AND job.requested_by = project.owner_id
+      FROM (
+        SELECT job.kind, job.state, job.reserved_units, settlement.actual_units
+        FROM manju_domain.generation_jobs job
+        LEFT JOIN manju_domain.generation_settlements settlement
+          ON (settlement.project_id, settlement.job_id) = (job.project_id, job.id)
+        WHERE job.project_id = project.id AND job.requested_by = project.owner_id
+        UNION ALL
+        SELECT 'image', job.state, job.reserved_units, settlement.actual_units
+        FROM manju_domain.asset_image_jobs job
+        LEFT JOIN manju_domain.asset_image_settlements settlement
+          ON (settlement.project_id, settlement.job_id) = (job.project_id, job.id)
+        WHERE job.project_id = project.id AND job.requested_by = project.owner_id
+      ) job
     ) activity
     WHERE project.id = $1 AND project.owner_id = $2
   `, [projectId, accountId])

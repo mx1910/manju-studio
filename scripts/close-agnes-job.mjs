@@ -1,11 +1,16 @@
 import { z } from 'zod'
 
 const uuid = z.uuid().transform((value) => value.toLowerCase())
-const args = z.tuple([uuid, uuid, z.literal('--vendor-checked')]).safeParse(process.argv.slice(2))
+const args = z.tuple([uuid, uuid, z.literal('--vendor-checked'), z.literal('--asset-image').optional()]).safeParse(process.argv.slice(2))
 
-async function closeJob(projectId, jobId) {
+async function closeJob(projectId, jobId, assetImage) {
   const { pool } = await import('../server/db.ts')
   try {
+    if (assetImage) {
+      const { resolveUncertainAssetImageJob } = await import('../server/asset-image-worker.ts')
+      await resolveUncertainAssetImageJob({ projectId, jobId })
+      return
+    }
     const { resolveUncertainGenerationJob } = await import('../server/generation-worker.ts')
     const { rows: [job] } = await pool.query(`
       SELECT job.state, job.kind = 'video' AND job.external_task_id IS NOT NULL
@@ -27,12 +32,12 @@ async function closeJob(projectId, jobId) {
 }
 
 if (!args.success) {
-  console.error('用法 node --env-file-if-exists=.env scripts/close-agnes-job.mjs 项目UUID 任务UUID --vendor-checked\n确认 Agnes 任务无可取回的成片或图片后再运行。')
+  console.error('用法 node --env-file-if-exists=.env scripts/close-agnes-job.mjs 项目UUID 任务UUID --vendor-checked [--asset-image]\n确认 Agnes 任务无可取回的成片或图片后再运行。')
   process.exitCode = 1
 } else {
-  const [projectId, jobId] = args.data
+  const [projectId, jobId, , assetImage] = args.data
   try {
-    const error = await closeJob(projectId, jobId)
+    const error = await closeJob(projectId, jobId, assetImage)
     if (error) {
       console.error(error)
       process.exitCode = 1

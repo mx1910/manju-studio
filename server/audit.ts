@@ -27,6 +27,10 @@ type ProjectEvent =
   | { action: 'asset.approved' | 'asset.selection_changed'; subjectId: string; facts: { assetId: string } }
   | { action: 'asset.requirements_ready'; subjectId: string; facts: { runId: string } }
   | { action: 'asset.short_film_drafts_created'; subjectId: string; facts: { assetCount: number } }
+  | { action: 'asset.image_submitted' | 'asset.image_cancelled'; subjectId: string; facts: { assetId: string; baseVersionId: string } }
+  | { action: 'asset.image_settled'; subjectId: string; facts: {
+    assetId: string; baseVersionId: string; outcome: 'succeeded' | 'failed'; resultVersionId?: string
+  } }
   | { action: 'asset.references_upgraded'; subjectId: string; facts: { targetVersionId: string; shotIds: string[] } }
   | { action: 'asset.archived' | 'asset.restored'; subjectId: string; facts: Record<string, never> }
   | { action: 'generation.submitted'; subjectId: string; facts: { manifestId: string } }

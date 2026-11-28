@@ -51,6 +51,12 @@ export class AgnesHttpError extends Error {
 
 export class AgnesOutputError extends Error {}
 
+const refusedSubmissionStatuses = new Set([400, 401, 402, 403, 413, 415, 422, 429])
+
+export function isAgnesSubmissionRefused(error: unknown): boolean {
+  return error instanceof AgnesHttpError && refusedSubmissionStatuses.has(error.status)
+}
+
 async function boundedResponse(response: Response, maxBytes: number): Promise<Buffer> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Agnes response body is missing.')

@@ -112,6 +112,11 @@ export function useWorkspace() {
     page.value = project.value.archivedAt ? 'overview' : (destination ?? (project.value.shortFilm ? 'short-film' : 'overview'))
   })
 
+  const refreshProject = () => run(async () => {
+    const id = project.value?.id
+    if (id) remember(await api<Project>(`/projects/${id}`))
+  })
+
   const createProject = (title: string, start?: ProjectStart) => run(async () => {
     const shortFilm = typeof start === 'object' && start.mode === 'short-film' ? start : undefined
     const created = await api<Project>('/projects', json('POST', shortFilm
@@ -227,5 +232,5 @@ export function useWorkspace() {
   }
 
   return { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-    openProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate }
+    openProject, refreshProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate }
 }

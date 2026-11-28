@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import type { ProjectMedia } from '../shared/domain.ts'
+import type { ProjectMedia, Shot } from '../shared/domain.ts'
 import { agnesConfig, agnesJson } from './agnes.ts'
 import type { ImageProvider } from './image-provider.ts'
 import { MAX_MEDIA_SIZE, prepareImage } from './media.ts'
@@ -101,22 +101,17 @@ function verifiedReferenceUris({ manifest, references }: ImageRequest): string[]
   })
 }
 
-export async function generateAgnesImage(input: ImageRequest, signal: AbortSignal): Promise<{
-  mime: ProjectMedia['mime']; bytes: Buffer
-}> {
-  const generation = input.manifest.generation
-  if (agnesConfig?.imageUnits === undefined || input.modelId !== agnesImageModel.id
-    || input.manifest.schemaVersion !== 1 || generation?.kind !== 'image'
-    || generation.scope.mode !== 'full_shot' || generation.scope.shotId !== input.manifest.shot.id
-    || !agnesImageModel.aspects.includes(generation.parameters.aspect) || generation.parameters.seed !== undefined) {
-    throw new Error('Invalid Agnes image input.')
-  }
-  const image = verifiedReferenceUris(input)
+type AgnesImagePrompt = { modelId: string; prompt: string; aspect: Shot['aspect'] }
+type AgnesImageOutput = { mime: ProjectMedia['mime']; bytes: Buffer }
+
+async function requestAgnesImage(
+  { modelId, prompt, aspect }: AgnesImagePrompt, image: readonly string[], signal: AbortSignal,
+): Promise<AgnesImageOutput> {
   const payload = {
-    model: input.modelId,
-    prompt: imagePrompt(input),
+    model: modelId,
+    prompt,
     size: '1K',
-    ratio: generation.parameters.aspect,
+    ratio: aspect,
     ...(image.length ? { extra_body: { image, response_format: 'b64_json' } } : { return_base64: true }),
   }
   const raw = await agnesJson('/v1/images/generations', {
@@ -133,4 +128,24 @@ export async function generateAgnesImage(input: ImageRequest, signal: AbortSigna
   }
   const prepared = prepareImage('agnes-image', bytes)
   return { mime: prepared.metadata.mime, bytes }
+}
+
+export async function generateAgnesImage(input: ImageRequest, signal: AbortSignal): Promise<AgnesImageOutput> {
+  const generation = input.manifest.generation
+  if (agnesConfig?.imageUnits === undefined || input.modelId !== agnesImageModel.id
+    || input.manifest.schemaVersion !== 1 || generation?.kind !== 'image'
+    || generation.scope.mode !== 'full_shot' || generation.scope.shotId !== input.manifest.shot.id
+    || !agnesImageModel.aspects.includes(generation.parameters.aspect) || generation.parameters.seed !== undefined) {
+    throw new Error('Invalid Agnes image input.')
+  }
+  return requestAgnesImage({ modelId: input.modelId, prompt: imagePrompt(input), aspect: generation.parameters.aspect },
+    verifiedReferenceUris(input), signal)
+}
+
+export async function generateAgnesAssetImage(input: AgnesImagePrompt, signal: AbortSignal): Promise<AgnesImageOutput> {
+  if (agnesConfig?.imageUnits === undefined || input.modelId !== agnesImageModel.id
+    || (input.aspect !== '1:1' && input.aspect !== '16:9') || !input.prompt.trim() || input.prompt.length > 12_000) {
+    throw new Error('Invalid Agnes asset image input.')
+  }
+  return requestAgnesImage(input, [], signal)
 }

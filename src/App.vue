@@ -19,7 +19,7 @@ import type {
 } from '../shared/domain'
 
 const { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-  openProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate } = useWorkspace()
+  openProject, refreshProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate } = useWorkspace()
 const sections = [
   { id: 'short-film', label: '剧情短片', description: '从创作需求开始，按步骤完成一集短片。', icon: Clapperboard },
   { id: 'overview', label: '项目概览', description: '查看当前作品的剧本、资产和镜头制作情况。', icon: LayoutDashboard },
@@ -174,7 +174,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           @add-script="addScript" @resume-script="resumeScript" @import-file="importFile" @add-version="addScriptVersion"
           @analyze="analyzeScript" @suggest="suggestScript" @decide-suggestion="decideScriptSuggestion"
           @approve="approveScript" @create-shots="createShots" />
-        <AssetStudio v-if="page === 'assets'" :key="project.id" :project="project" :busy="busy"
+        <AssetStudio v-if="page === 'assets'" :key="project.id" :project="project" :busy="busy" :refresh-project="refreshProject"
           @add-asset="addAsset" @add-version="addAssetVersion" @extract-requirements="extractAssetRequirements"
           @approve="approveAsset" @select-approved="selectApprovedAsset" @upgrade-references="upgradeAssetReferences"
           @set-archived="setAssetArchived" @upload-media="uploadMedia" />

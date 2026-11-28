@@ -5,8 +5,9 @@ import type { AddAssetInput, AssetProfile, AssetReferenceUpgradeInput, AssetRefe
 import { assetProfileFields } from '../assetProfiles'
 import AssetMediaPicker from './AssetMediaPicker.vue'
 import AssetProfileEditor from './AssetProfileEditor.vue'
+import AssetReferenceGeneration from './AssetReferenceGeneration.vue'
 
-const props = defineProps<{ project: Project; busy: boolean }>()
+const props = defineProps<{ project: Project; busy: boolean; refreshProject: () => Promise<void> }>()
 const emit = defineEmits<{
   addAsset: [input: AddAssetInput]
   addVersion: [input: { assetId: string } & AssetVersionInput]
@@ -247,6 +248,12 @@ function selectVersion(id: string) {
   addingVersion.value = false
 }
 
+async function selectGeneratedVersion(id: string) {
+  const assetId = selectedAsset.value?.id
+  await props.refreshProject()
+  if (selectedAsset.value?.id === assetId && versions.value.some(version => version.id === id)) selectVersion(id)
+}
+
 function startVersion() {
   if (props.busy || !selectedAsset.value || selectedAsset.value.archivedAt) return
   newDescription.value = selectedVersion.value?.description ?? ''
@@ -447,6 +454,8 @@ function toggleAssetArchive() {
               </li>
             </ul>
           </section>
+          <AssetReferenceGeneration v-if="!selectedAsset.archivedAt" :project-id="project.id" :asset-id="selectedAsset.id"
+            :version-id="selectedVersion.id" :busy="busy" @result="selectGeneratedVersion" />
           <div class="version-actions">
             <span class="version-status" :class="versionState === 'official' ? 'approved' : 'muted'">
               <LockKeyhole v-if="versionState !== 'draft'" :size="15" aria-hidden="true" /> {{ versionLabels[versionState] }}

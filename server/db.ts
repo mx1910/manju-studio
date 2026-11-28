@@ -171,5 +171,9 @@ export async function migrate() {
       const briefs = await readFile(new URL('./model/short-film-briefs.sql', import.meta.url), 'utf8')
       await client.query(briefs)
     })
+    await applyMigration(client, '035-asset-image-jobs', async () => {
+      const images = await readFile(new URL('./model/asset-image-jobs.sql', import.meta.url), 'utf8')
+      await client.query(images)
+    })
   })
 }

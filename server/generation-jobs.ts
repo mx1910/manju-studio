@@ -101,6 +101,32 @@ async function requireOwner(client: PoolClient, projectId: string, userId: strin
   if (writing && project.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
 }
 
+export async function lockGenerationBudget(client: PoolClient, accountId: string): Promise<void> {
+  await client.query('INSERT INTO manju_domain.generation_budgets (account_id) VALUES ($1) ON CONFLICT DO NOTHING', [accountId])
+  await client.query('SELECT 1 FROM manju_domain.generation_budgets WHERE account_id = $1 FOR UPDATE', [accountId])
+}
+
+// Call under the account's budget row lock so both kinds of task share the active limit.
+export async function reserveGenerationUnits(client: PoolClient, accountId: string, units: number): Promise<void> {
+  const { rows: [active] } = await client.query<{ count: number }>(`
+    SELECT count(*)::integer AS count FROM (
+      SELECT 1 FROM manju_domain.generation_jobs
+      WHERE requested_by = $1 AND state IN ('queued', 'running', 'uncertain')
+      UNION ALL
+      SELECT 1 FROM manju_domain.asset_image_jobs
+      WHERE requested_by = $1 AND state IN ('queued', 'running', 'uncertain')
+    ) jobs`, [accountId],
+  )
+  if (active.count >= MAX_ACTIVE_PER_ACCOUNT) throw new HttpError(409, '待处理任务已达到上限。')
+
+  const reserve = await client.query(
+    `UPDATE manju_domain.generation_budgets
+        SET available_units = available_units - $2, held_units = held_units + $2
+      WHERE account_id = $1 AND available_units >= $2`, [accountId, units],
+  )
+  if (!reserve.rowCount) throw new HttpError(409, '可用生成额度不足。')
+}
+
 async function enqueueGenerationJob(submission: Submission, approval?: GenerationApproval): Promise<GenerationJob> {
   const parsed = submissionSchema.safeParse(submission)
   if (!parsed.success) throw new HttpError(400, '生成任务参数无效。')
@@ -108,8 +134,7 @@ async function enqueueGenerationJob(submission: Submission, approval?: Generatio
   if (approval?.edit && input.kind !== 'image') throw new HttpError(422, '此局部修改需要图片任务。')
   return transaction(async (client) => {
     await requireOwner(client, input.projectId, input.userId, true)
-    await client.query('INSERT INTO manju_domain.generation_budgets (account_id) VALUES ($1) ON CONFLICT DO NOTHING', [input.userId])
-    await client.query('SELECT 1 FROM manju_domain.generation_budgets WHERE account_id = $1 FOR UPDATE', [input.userId])
+    await lockGenerationBudget(client, input.userId)
 
     const { rows: [existing] } = await client.query<JobRow>(
       `SELECT ${jobWithResult} FROM manju_domain.generation_jobs job WHERE job.project_id = $1 AND job.idempotency_key = $2`,
@@ -152,20 +177,7 @@ async function enqueueGenerationJob(submission: Submission, approval?: Generatio
     }
     if (approval) await approval.checkCurrentQuote(client)
 
-    const { rows: [active] } = await client.query<{ count: number }>(
-      `SELECT count(*)::integer AS count FROM manju_domain.generation_jobs
-        WHERE requested_by = $1 AND state IN ('queued', 'running', 'uncertain')`,
-      [input.userId],
-    )
-    if (active.count >= MAX_ACTIVE_PER_ACCOUNT) throw new HttpError(409, '待处理任务已达到上限。')
-
-    const reserve = await client.query(
-      `UPDATE manju_domain.generation_budgets
-          SET available_units = available_units - $2, held_units = held_units + $2
-        WHERE account_id = $1 AND available_units >= $2`,
-      [input.userId, input.reservedUnits],
-    )
-    if (!reserve.rowCount) throw new HttpError(409, '可用生成额度不足。')
+    await reserveGenerationUnits(client, input.userId, input.reservedUnits)
     const { rows: [job] } = await client.query<JobRow>(
       `INSERT INTO manju_domain.generation_jobs
         (project_id, episode_id, shot_id, id, manifest_id, idempotency_key, kind, state, requested_by, reserved_units)

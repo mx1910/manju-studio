@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { startAgnesGenerationJobs } from './agnes-generation-jobs.ts'
 import { agnesMediaRouter } from './agnes-media.ts'
+import { startAssetImageWorker } from './asset-image-worker.ts'
 import { authRouter, requireUser } from './auth.ts'
 import { migrate, pool } from './db.ts'
 import { desktopModelSettingsEnabled, desktopModelSettingsRouter } from './desktop-model-settings.ts'
@@ -60,6 +61,7 @@ await enqueueExistingImages()
 const stopTransfers = mediaStorage ? startMediaTransfers(mediaStorage) : null
 const stopLocalGeneration = startLocalGenerationJobs()
 const stopAgnesGeneration = startAgnesGenerationJobs()
+const stopAssetImages = startAssetImageWorker()
 const stopGenerationRecovery = startGenerationRecovery(Boolean(stopAgnesGeneration))
 const server = app.listen(port, host)
 server.once('listening', () => console.log(`片场工作台已启动 http://${host}:${port}`))
@@ -72,7 +74,7 @@ function shutdown() {
   if (desktopControl) process.stdin.pause()
   server.close(async () => {
     try {
-      await Promise.all([stopLocalGeneration(), stopAgnesGeneration?.(), stopGenerationRecovery(), stopTransfers?.()])
+      await Promise.all([stopLocalGeneration(), stopAgnesGeneration?.(), stopAssetImages(), stopGenerationRecovery(), stopTransfers?.()])
     } finally {
       mediaStorage?.close()
       await pool.end()

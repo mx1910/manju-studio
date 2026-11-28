@@ -234,6 +234,33 @@ export interface GenerationJob {
   videoResult?: { mediaId: string; localPlaceholder?: true }
 }
 
+export interface AssetImageJob {
+  id: string
+  projectId: string
+  assetId: string
+  baseVersionId: string
+  state: GenerationJob['state']
+  reservedUnits: number
+  actualUnits: number | null
+  createdAt: string
+  canCancel: boolean
+  failureCode?: GenerationFailureCode
+  resultVersionId?: string
+}
+
+export interface AssetImageQuote {
+  planHash: string
+  versionId: string
+  modelId: string
+  modelName: string
+  estimatedUnits: number
+}
+
+export interface AssetImageJobsView {
+  quote: AssetImageQuote | null
+  jobs: AssetImageJob[]
+}
+
 export interface CanvasProductionItem {
   shotId: string
   kind: GenerationJob['kind']
