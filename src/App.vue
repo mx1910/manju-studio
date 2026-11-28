@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LayoutDashboard, ListChecks, NotebookPen } from '@lucide/vue'
+import { ArrowLeft, Clapperboard, Film, Layers3, LayoutDashboard, ListChecks, NotebookPen } from '@lucide/vue'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
 import AccountMenu from './components/AccountMenu.vue'
 import WorkspaceHome from './components/WorkspaceHome.vue'
+import WorkspaceRail from './components/WorkspaceRail.vue'
+import WorkspaceSections from './components/WorkspaceSections.vue'
+import PrevisualizationBox from './components/PrevisualizationBox.vue'
 import ShortFilmStudio from './components/ShortFilmStudio.vue'
 import ProjectOverview from './components/ProjectOverview.vue'
 import ScriptStudio from './components/ScriptStudio.vue'
@@ -12,7 +15,7 @@ import DirectorStudio from './components/DirectorStudio.vue'
 import GenerationTaskCenter from './components/GenerationTaskCenter.vue'
 import ModelSettings from './components/ModelSettings.vue'
 import { useWorkspace } from './useWorkspace'
-import type { StudioPage } from './useWorkspace'
+import type { CreativeStarter, ProjectPage, StudioPage, WorkspaceSection } from './useWorkspace'
 import { ApiError, api, json } from './api'
 import type {
   AddAssetInput, AddScriptInput, AssetReferenceUpgradeInput, AssetVersionInput, AssetVersionReference, CreateShotInput,
@@ -31,15 +34,21 @@ const sections = [
 ] as const
 const projectSections = computed(() => sections.filter(section => section.id !== 'short-film' || project.value?.shortFilm))
 const activeSection = computed(() => projectSections.value.find((section) => section.id === page.value))
+const workspaceSections: readonly WorkspaceSection[] = ['skills', 'dramas', 'canvases', 'works', 'asset-library']
+const workspaceSection = computed(() => workspaceSections.find(section => section === page.value))
 const canvasUnsaved = shallowRef(false)
 const focusedShot = shallowRef<string>()
+const directorStart = shallowRef<'editor' | 'canvas'>('editor')
+const creativeStarter = shallowRef<CreativeStarter>()
 
 onMounted(() => { void init() })
 watch(page, destination => {
   if (destination !== 'director') {
     canvasUnsaved.value = false
     focusedShot.value = undefined
+    directorStart.value = 'editor'
   }
+  if (destination !== 'home') creativeStarter.value = undefined
 })
 
 function confirmCanvasExit() {
@@ -49,6 +58,21 @@ function confirmCanvasExit() {
 
 function navigateTo(destination: StudioPage) {
   if (destination === page.value || confirmCanvasExit()) navigate(destination)
+}
+
+function startCreative(mode: CreativeStarter['mode'], seed?: string) {
+  if (!confirmCanvasExit()) return
+  creativeStarter.value = { mode, seed }
+  navigate('home')
+}
+
+async function openWorkspaceProject(id: string, destination?: ProjectPage) {
+  if (!confirmCanvasExit()) return
+  const fromCanvasLibrary = page.value === 'canvases' && destination === 'director'
+  await openProject(id, destination)
+  if (project.value?.id === id && page.value === 'director') {
+    directorStart.value = fromCanvasLibrary ? 'canvas' : 'editor'
+  }
 }
 
 function leaveAccount() {
@@ -126,41 +150,37 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
   <main v-if="loading" class="boot" aria-live="polite">正在打开片场工作台…</main>
   <AuthPage v-else-if="!user" :busy="busy" :error="error" @submit="authenticate" @clear-error="error = ''" />
   <div v-else class="workspace">
-    <aside class="sidebar">
-      <button class="sidebar-brand" type="button" :disabled="busy" @click="navigateTo('home')">
-        <span class="brand-mark"><Clapperboard :size="18" /></span><span><strong>片场</strong><small>漫剧工作台</small></span>
-      </button>
-      <nav aria-label="工作台导航">
-        <button class="nav-item" type="button" :aria-current="page === 'home' ? 'page' : undefined" :disabled="busy" @click="navigateTo('home')"><FolderOpen :size="17" /> 我的项目</button>
-        <div v-if="project" class="sidebar-project">
-          <p>{{ project.title }}</p>
-          <button v-for="section in projectSections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined"
-            :disabled="busy || Boolean(project.archivedAt && section.id !== 'overview')" @click="navigateTo(section.id)">
-            <component :is="section.icon" :size="17" /> {{ section.label }}
-          </button>
-        </div>
-      </nav>
+    <WorkspaceRail :page="page" :busy="busy" @navigate="navigateTo">
       <AccountMenu :display-name="user.displayName" :busy="busy" :model-settings="desktopModelSettings"
         :settings-active="page === 'model-settings'" @settings="navigateTo('model-settings')" @sign-out="leaveAccount" />
-    </aside>
+    </WorkspaceRail>
 
     <main class="workspace-main">
       <div v-if="error || notice" class="messages">
         <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
         <p v-if="notice" class="feedback success" role="status">{{ notice }}</p>
       </div>
-      <WorkspaceHome v-if="page === 'home'" :projects="projects" :archived-projects="archivedProjects" :busy="busy"
-        @create="createProject" @open="openProject" />
+      <WorkspaceHome v-if="page === 'home'" :projects="projects" :busy="busy" :starter="creativeStarter"
+        @create="createProject" @open="openWorkspaceProject" @works="navigateTo('works')" />
+      <WorkspaceSections v-else-if="workspaceSection" :key="workspaceSection" :section="workspaceSection"
+        :projects="projects" :archived-projects="archivedProjects" :busy="busy"
+        @open="openWorkspaceProject" @start="startCreative" />
+      <PrevisualizationBox v-else-if="page === 'previsualization'" />
       <ModelSettings v-else-if="page === 'model-settings' && desktopModelSettings" />
       <template v-else-if="project && activeSection">
         <header class="studio-header">
-          <button class="breadcrumb" type="button" :disabled="busy" @click="navigateTo('home')"><ArrowLeft :size="15" /> 我的项目</button>
-          <button v-if="project.shortFilm && !project.archivedAt && page !== 'short-film'" class="breadcrumb" type="button" :disabled="busy"
-            @click="navigateTo('short-film')"><Clapperboard :size="15" /> 短片流程</button>
+          <button class="breadcrumb" type="button" :disabled="busy" @click="navigateTo('works')"><ArrowLeft :size="15" aria-hidden="true" /> 作品</button>
           <span class="studio-project">{{ project.title }}</span>
           <h1>{{ activeSection.label }}</h1>
           <p>{{ activeSection.description }}</p>
         </header>
+        <nav class="studio-nav" aria-label="项目内制作导航">
+          <button v-for="section in projectSections" :key="section.id" type="button"
+            :aria-current="page === section.id ? 'page' : undefined"
+            :disabled="busy || Boolean(project.archivedAt && section.id !== 'overview')" @click="navigateTo(section.id)">
+            <component :is="section.icon" :size="16" aria-hidden="true" /> {{ section.label }}
+          </button>
+        </nav>
         <ShortFilmStudio v-if="page === 'short-film' && project.shortFilm" :key="project.id" :project="project" :busy="busy"
           @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="createShots"
           @navigate="navigateTo" />
@@ -175,7 +195,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           @approve="approveAsset" @select-approved="selectApprovedAsset" @upgrade-references="upgradeAssetReferences"
           @set-archived="setAssetArchived" @upload-media="uploadMedia" />
         <DirectorStudio v-if="page === 'director'" :key="project.id" :project="project" :busy="busy" :capture-story-snapshot="captureStorySnapshot"
-          :focus-shot-id="focusedShot"
+          :focus-shot-id="focusedShot" :start-in-canvas="directorStart === 'canvas'"
           @create-shots="createShots" @create-shot="createManualShot" @reorder-shots="reorderShots" @set-shot-archived="setShotArchived"
           @set-default-style="setDefaultStyle" @update-shot="updateShot" @compile-manifest="compileManifest" @create-preview="createPreview"
           @record-story-event="recordStoryEvent" @canvas-unsaved="canvasUnsaved = $event" />

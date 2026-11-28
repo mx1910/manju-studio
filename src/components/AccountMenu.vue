@@ -48,7 +48,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOnOutside
 </template>
 
 <style scoped>
-.sidebar-account { position: relative; min-width: 0; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+.sidebar-account { position: relative; z-index: 4; min-width: 0; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
 .account-trigger, .account-options button { display: flex; align-items: center; gap: 9px; min-height: 40px; color: var(--ink); border: 1px solid transparent; border-radius: 8px; background: transparent; cursor: pointer; }
 .account-trigger { width: 100%; padding: 5px; text-align: start; }
 .account-trigger:hover:not(:disabled), .account-trigger[aria-expanded='true'], .account-options button:hover:not(:disabled) { background: #242332; border-color: #423956; }
@@ -56,7 +56,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeOnOutside
 .account-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .account-trigger > svg { flex: none; color: var(--muted); }
 .account-trigger[aria-expanded='true'] > svg { transform: rotate(180deg); }
-.account-options { position: absolute; z-index: 3; inset-inline: 0; bottom: calc(100% + 5px); display: grid; gap: 2px; padding: 5px; border: 1px solid #41384f; border-radius: 9px; background: #191923; box-shadow: 0 9px 20px #07060c75; }
+.account-options { position: absolute; inset-inline-start: 0; bottom: calc(100% + 5px); display: grid; min-width: 150px; gap: 2px; padding: 5px; border: 1px solid #41384f; border-radius: 9px; background: #191923; box-shadow: 0 9px 20px #07060c75; }
 .account-options button { padding: 7px 9px; text-align: start; white-space: nowrap; }
 .account-options button[aria-current] { color: #e3d8ff; background: #2a243c; }
 @media (max-width: 820px) {

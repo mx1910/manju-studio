@@ -3,7 +3,11 @@ import { ApiConnectionError, ApiError, api, json } from './api'
 import type { Project, ProjectSummary, ShortFilmBriefInput, ShortFilmSeed, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
-export type StudioPage = 'home' | 'short-film' | 'overview' | 'script' | 'assets' | 'director' | 'tasks' | 'model-settings'
+export type WorkspaceSection = 'skills' | 'dramas' | 'canvases' | 'works' | 'asset-library'
+export type WorkspacePage = 'home' | WorkspaceSection | 'previsualization'
+export type ProjectPage = 'short-film' | 'overview' | 'script' | 'assets' | 'director' | 'tasks'
+export type StudioPage = WorkspacePage | ProjectPage | 'model-settings'
+export type CreativeStarter = { mode: 'idea' | 'short-film' | 'blank'; seed?: string }
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
@@ -107,7 +111,7 @@ export function useWorkspace() {
     archivedProjects.value = archivedAt ? [summary, ...archived] : archived
   }
 
-  const openProject = (id: string, destination?: StudioPage) => run(async () => {
+  const openProject = (id: string, destination?: ProjectPage) => run(async () => {
     project.value = await api<Project>(`/projects/${id}`)
     page.value = project.value.archivedAt ? 'overview' : (destination ?? (project.value.shortFilm ? 'short-film' : 'overview'))
   })
@@ -225,7 +229,7 @@ export function useWorkspace() {
   })
 
   function navigate(destination: StudioPage) {
-    if (project.value?.archivedAt && destination !== 'home' && destination !== 'overview' && destination !== 'model-settings') return
+    if (project.value?.archivedAt && ['short-film', 'script', 'assets', 'director', 'tasks'].includes(destination)) return
     page.value = destination
     error.value = ''
     notice.value = ''

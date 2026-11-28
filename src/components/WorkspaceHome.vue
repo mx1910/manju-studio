@@ -1,31 +1,24 @@
 <script setup lang="ts">
-import { Archive, ArrowRight, FileText, Film, FolderOpen, History, NotebookPen, Search, Sparkles, Video } from '@lucide/vue'
-import { computed, shallowRef } from 'vue'
+import { ArrowRight, FileText, Film, History, NotebookPen, Sparkles, Video } from '@lucide/vue'
+import { computed } from 'vue'
 import type { ProjectSummary } from '../../shared/domain'
-import type { ProjectStart } from '../useWorkspace'
+import type { CreativeStarter, ProjectStart } from '../useWorkspace'
 import CreativeEntry from './CreativeEntry.vue'
 
-const props = defineProps<{ projects: ProjectSummary[]; archivedProjects: ProjectSummary[]; busy: boolean }>()
-const emit = defineEmits<{ open: [id: string]; create: [title: string, start?: ProjectStart] }>()
-const showArchived = shallowRef(false)
-const search = shallowRef('')
+const props = defineProps<{ projects: ProjectSummary[]; busy: boolean; starter?: CreativeStarter }>()
+const emit = defineEmits<{ open: [id: string]; create: [title: string, start?: ProjectStart]; works: [] }>()
 const recentProject = computed(() => props.projects[0])
-const visibleProjects = computed(() => {
-  const list = showArchived.value ? props.archivedProjects : props.projects
-  const query = search.value.trim().normalize('NFKC').toLocaleLowerCase('zh-CN')
-  return query ? list.filter(({ title }) => title.normalize('NFKC').toLocaleLowerCase('zh-CN').includes(query)) : list
-})
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
 </script>
 
 <template>
   <header class="creative-heading">
-    <h1>创作台</h1>
+    <h1>灵感</h1>
     <p>新建作品、整理分镜，或继续制作手上的作品。</p>
   </header>
 
   <div class="creative-workbench">
-    <CreativeEntry :busy="busy" @create="(name, start) => emit('create', name, start)" />
+    <CreativeEntry :busy="busy" :starter="starter" @create="(name, start) => emit('create', name, start)" />
     <aside class="creative-side" aria-label="最近制作与流程">
       <section class="side-card side-recent" aria-labelledby="recent-title">
         <h2 id="recent-title"><History :size="17" aria-hidden="true" /> 最近制作</h2>
@@ -37,6 +30,7 @@ const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
           <ArrowRight :size="18" aria-hidden="true" />
         </button>
         <p v-else class="muted">创建作品后，可以从这里接着制作。</p>
+        <button class="breadcrumb" type="button" :disabled="busy" @click="emit('works')">查看全部作品 <ArrowRight :size="15" aria-hidden="true" /></button>
       </section>
 
       <section class="side-card side-guide" aria-labelledby="workflow-title">
@@ -50,40 +44,13 @@ const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
     </aside>
   </div>
 
-  <section class="projects" aria-labelledby="projects-title">
+  <section class="examples" aria-labelledby="examples-title">
     <div class="section-head">
-      <h2 id="projects-title">我的项目</h2>
+      <h2 id="examples-title">创作范例</h2>
       <div class="example-actions" role="group" aria-label="创作范例">
         <button class="button secondary" type="button" :disabled="busy" @click="emit('create', '末班车与纸鹤 · 完整剧本', 'script')"><FileText :size="16" aria-hidden="true" /> 完整剧本范例</button>
         <button class="button secondary" type="button" :disabled="busy" @click="emit('create', '末班车与纸鹤 · 一句话', 'idea')"><Sparkles :size="16" aria-hidden="true" /> 一句话范例</button>
       </div>
-    </div>
-    <div class="project-tools">
-      <div class="project-list-filter" role="group" aria-label="项目状态">
-        <button type="button" class="filter-button" :aria-pressed="!showArchived" @click="showArchived = false">进行中</button>
-        <button type="button" class="filter-button" :aria-pressed="showArchived" @click="showArchived = true"><Archive :size="15" aria-hidden="true" /> 已归档</button>
-      </div>
-      <label class="project-search">
-        <Search :size="16" aria-hidden="true" />
-        <input v-model="search" type="search" aria-label="搜索项目" placeholder="搜索项目" maxlength="120">
-      </label>
-    </div>
-    <div v-if="visibleProjects.length" class="project-grid">
-      <button v-for="item in visibleProjects" :key="item.id" class="project-card" type="button" :disabled="busy" @click="emit('open', item.id)">
-        <span class="project-art" aria-hidden="true"><Film :size="22" :stroke-width="1.5" /></span>
-        <span class="project-info">
-          <strong>{{ item.title }}</strong>
-          <small v-if="item.archivedAt">{{ date.format(new Date(item.archivedAt)) }}归档</small>
-          <small v-else>{{ item.mode === 'short-film' ? '剧情短片 · ' : '' }}{{ date.format(new Date(item.updatedAt)) }}更新</small>
-        </span>
-        <ArrowRight class="project-arrow" :size="18" aria-hidden="true" />
-      </button>
-    </div>
-    <div v-else class="empty-projects">
-      <FolderOpen :size="24" aria-hidden="true" />
-      <strong v-if="search.trim()">找不到符合条件的项目</strong>
-      <strong v-else-if="showArchived">这里还没有归档项目</strong>
-      <div v-else><strong>这里还没有作品</strong><p>新建作品，或打开范例体验制作流程。</p></div>
     </div>
   </section>
 </template>
@@ -109,27 +76,11 @@ const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
 .workflow-icon { width: 30px; height: 30px; border-radius: 7px; border: 1px solid #413752; background: #282238; color: #d4c6f1; display: grid; place-items: center; flex: none; }
 .workflow strong, .workflow small { display: block; }
 .workflow small { color: var(--muted); margin-top: 1px; }
-.projects { margin-top: 28px; }
+.side-recent .breadcrumb { margin-top: 8px; }
+.examples { margin-top: 25px; padding-top: 18px; border-top: 1px solid var(--line); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 9px; flex-wrap: wrap; margin-bottom: 12px; }
 .section-head h2 { margin: 0; font-size: 20px; }
 .example-actions { display: flex; flex-wrap: wrap; gap: 7px; }
-.project-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 0 12px; }
-.project-list-filter { display: flex; gap: 5px; }
-.filter-button { min-height: 35px; display: inline-flex; align-items: center; gap: 6px; background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 7px; padding: 5px 10px; font-weight: 600; cursor: pointer; }
-.filter-button[aria-pressed='true'] { background: #28243a; color: #e8dfff; border-color: #514263; }
-.project-search { position: relative; width: min(100%, 225px); }
-.project-search svg { position: absolute; z-index: 1; left: 10px; top: 10px; color: var(--muted); pointer-events: none; }
-.project-search input { padding: 8px 9px 8px 32px; }
-.project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr)); gap: 9px; }
-.project-card { min-width: 0; display: flex; align-items: center; gap: 11px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 10px; color: var(--ink); text-align: left; cursor: pointer; }
-.project-card:hover:not(:disabled) { border-color: #66558a; background: #1e1f2a; }
-.project-art { display: grid; place-items: center; flex: none; width: 45px; height: 45px; border-radius: 7px; background: #2c253e; color: #ddd0f1; }
-.project-info { min-width: 0; flex: 1; display: grid; gap: 4px; }
-.project-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-info small, .project-arrow { color: var(--muted); }
-.empty-projects { display: flex; align-items: center; gap: 12px; padding: 21px 17px; border-radius: 10px; border: 1px dashed var(--line); background: var(--panel); color: var(--muted); }
-.empty-projects strong { color: var(--ink); }
-.empty-projects p { margin: 4px 0 0; }
 @media (max-width: 820px) { .creative-workbench { grid-template-columns: minmax(0, 1fr); } .creative-side { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 520px) { .creative-side { grid-template-columns: minmax(0, 1fr); } .project-search { width: 100%; } }
+@media (max-width: 520px) { .creative-side { grid-template-columns: minmax(0, 1fr); } }
 </style>

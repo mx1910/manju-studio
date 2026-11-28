@@ -22,6 +22,7 @@ const props = defineProps<{
   project: Project
   busy: boolean
   focusShotId?: string
+  startInCanvas?: boolean
   captureStorySnapshot: (input: StorySnapshotInput) => Promise<StorySnapshot>
 }>()
 const emit = defineEmits<{
@@ -401,6 +402,10 @@ function openCanvas() {
   canvasOpened.value = true
   mode.value = 'canvas'
 }
+
+watch(() => props.startInCanvas, startInCanvas => {
+  if (startInCanvas) openCanvas()
+}, { immediate: true })
 
 function openCanvasShot(shotId: string) {
   const shot = versionShots.value.find(entry => entry.id === shotId)

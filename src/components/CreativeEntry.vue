@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ArrowRight, Clapperboard, FileText, Lightbulb, ListTree, Plus, Upload } from '@lucide/vue'
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { outlineDuration, scriptDraftInputLimit, scriptImportByteLimit, scriptImportTextLimit } from '../../shared/domain'
 import type { ShortFilmSeed } from '../../shared/domain'
-import type { ProjectStart } from '../useWorkspace'
+import type { CreativeStarter, ProjectStart } from '../useWorkspace'
 
-const props = defineProps<{ busy: boolean }>()
+const props = defineProps<{ busy: boolean; starter?: CreativeStarter }>()
 const emit = defineEmits<{ create: [title: string, start?: ProjectStart] }>()
 const entries = [
   { id: 'short-film', label: '剧情短片', icon: Clapperboard },
@@ -103,6 +103,16 @@ function chooseMode(next: Entry) {
     fileError.value = ''
   }
 }
+
+watch(() => props.starter, starter => {
+  if (!starter) return
+  chooseMode(starter.mode)
+  if (starter.mode === 'idea') idea.value = starter.seed ?? ''
+  if (starter.mode === 'short-film') {
+    filmSource.value = 'idea'
+    filmIdea.value = starter.seed ?? ''
+  }
+}, { immediate: true })
 </script>
 
 <template>
