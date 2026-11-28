@@ -13,6 +13,7 @@ import { readProjectState } from './model/read-project.ts'
 import { writeProjectState } from './model/write-project.ts'
 import { draftOutline, outlinePlanSchema, planOutline, reviewOutline } from './outline-roles.ts'
 import { buildScriptVersion, MAX_SCRIPT_LENGTH } from './script.ts'
+import { ensureShortFilmBriefConfirmed, readShortFilmBrief } from './short-film.ts'
 
 type DraftMode = 'idea' | 'outline'
 interface DraftFlow {
@@ -65,6 +66,7 @@ async function prepareDraft(projectId: string, accountId: string, mode: DraftMod
       throw new HttpError(409, '此项目已有原稿。请继续处理已保存的版本。')
     }
     if (!source && !input) throw new HttpError(409, '请先保存原始输入。')
+    if (!source) ensureShortFilmBriefConfirmed(await readShortFilmBrief(client, projectId))
 
     const scriptId = source?.id ?? randomUUID()
     const scope = { projectId, accountId, scriptId, versionId: null, workflowKey, workflowVersion, mode }

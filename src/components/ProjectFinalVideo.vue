@@ -8,14 +8,14 @@ const props = defineProps<{
   project: Pick<Project, 'id' | 'title' | 'revision' | 'approvedScriptId' | 'archivedAt'>
   busy: boolean
 }>()
-const emit = defineEmits<{ openDirector: [] }>()
+const emit = defineEmits<{ openDirector: []; planChange: [plan: FinalVideoPlan | undefined]; exported: [planHash: string] }>()
 
 const plan = shallowRef<FinalVideoPlan>()
 const loading = shallowRef(false)
 const exporting = shallowRef(false)
 const planError = shallowRef('')
 const exportError = shallowRef('')
-const exported = shallowRef(false)
+const previewUrl = shallowRef('')
 let planRequest: AbortController | undefined
 let exportRequest: AbortController | undefined
 
@@ -48,14 +48,17 @@ async function refreshPlan() {
   }
 }
 
-function saveDownload(file: Blob, projectTitle: string) {
+function clearPreview() {
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = ''
+}
+
+function saveDownload(url: string, projectTitle: string) {
   const name = projectTitle.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-').trim().replace(/[. ]+$/u, '')
-  const url = URL.createObjectURL(file)
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = `${name || '成片'}.mp4`
   anchor.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
 async function download() {
@@ -67,7 +70,7 @@ async function download() {
   exportRequest = request
   exporting.value = true
   exportError.value = ''
-  exported.value = false
+  clearPreview()
   try {
     const response = await fetch(`/api${path.value}`, { ...json('POST', { planHash: current.hash }), signal })
     if (!response.ok) {
@@ -81,8 +84,9 @@ async function download() {
     const file = await response.blob()
     if (exportRequest !== request) return
     if (!file.size) throw new Error('The returned MP4 was empty.')
-    saveDownload(file, title)
-    exported.value = true
+    previewUrl.value = URL.createObjectURL(file)
+    saveDownload(previewUrl.value, title)
+    emit('exported', current.hash)
   } catch (cause) {
     if (exportRequest !== request || request.signal.aborted) return
     if (cause instanceof ApiError) {
@@ -101,7 +105,7 @@ async function download() {
 
 function reload() {
   exportError.value = ''
-  exported.value = false
+  clearPreview()
   void refreshPlan()
 }
 
@@ -111,12 +115,14 @@ watch([() => props.project.id, () => props.project.revision, () => props.project
   exporting.value = false
   reload()
 }, { immediate: true })
+watch(plan, (value) => emit('planChange', value))
 
 onBeforeUnmount(() => {
   planRequest?.abort()
   planRequest = undefined
   exportRequest?.abort()
   exportRequest = undefined
+  clearPreview()
 })
 </script>
 
@@ -140,7 +146,10 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="planError" class="feedback error" role="alert">{{ planError }}</p>
     <p v-if="exportError" class="feedback error" role="alert">{{ exportError }}</p>
-    <p v-if="exported" class="feedback success" role="status">成片已生成，浏览器开始下载。</p>
+    <template v-if="previewUrl">
+      <p class="feedback success" role="status">成片已生成，浏览器开始下载。</p>
+      <video class="final-video-preview" :src="previewUrl" controls playsinline aria-label="成片预览" />
+    </template>
     <p v-if="plan?.blockingMessage" class="muted final-video-progress">{{ plan.blockingMessage }}</p>
 
     <details v-if="plan && plan.shots.length" class="final-video-details" :open="missingCount > 0">
@@ -168,6 +177,7 @@ onBeforeUnmount(() => {
 .final-video-header, .final-video-shot-content { justify-content: space-between; }
 .final-video-title { font-size: 18px; margin: 0; }
 .final-video-progress { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.final-video-preview { width: min(100%, 720px); max-height: 56vh; border-radius: 8px; background: #101117; }
 .final-video-details { border-top: 1px solid var(--line); padding-top: 10px; }
 .final-video-details summary { color: var(--muted); cursor: pointer; width: fit-content; }
 .final-video-shots { padding-left: 26px; margin: 8px 0 0; }

@@ -15,6 +15,26 @@ export interface ProjectSummary {
   createdAt: string
   updatedAt: string
   archivedAt?: string
+  mode?: 'short-film'
+}
+
+export interface ShortFilmSeed {
+  sourceMode: 'idea' | 'import'
+  sourceText: string
+}
+
+export interface ShortFilmBrief extends ShortFilmSeed {
+  synopsis: string
+  durationSeconds: number
+  aspect: Shot['aspect']
+  visualStyle: string
+  confirmedAt?: string
+}
+
+export interface ShortFilmBriefInput extends Pick<ShortFilmBrief, 'synopsis' | 'durationSeconds' | 'aspect' | 'visualStyle'> {
+  revision: number
+  title: string
+  confirm?: boolean
 }
 
 export interface SourceScript {
@@ -228,6 +248,7 @@ export interface FinalVideoPlan {
   durationSeconds: number
   shots: { shotId: string; title: string; seconds: number; approved: boolean }[]
   blockingMessage?: string
+  exportedAt?: string
 }
 
 export interface ShotCandidate {
@@ -406,6 +427,7 @@ export interface DirectorCanvasBoard {
 }
 
 export interface Project extends ProjectSummary {
+  shortFilm?: ShortFilmBrief
   source: SourceScript | null
   versions: ScriptVersion[]
   approvedScriptId: string | null
@@ -420,6 +442,9 @@ export interface Project extends ProjectSummary {
 }
 
 export const outlineDuration = { min: 15, max: 300, default: 60 } as const
+export const shortFilmDuration = { min: 15, max: 180, default: 36 } as const
+export const shortFilmSynopsisLimit = 4000
+export const shortFilmStyleLimit = 160
 
 export interface AddScriptInput { mode: ScriptMode; text: string; durationSeconds?: number; textModel?: 'deepseek' }
 

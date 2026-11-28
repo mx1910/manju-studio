@@ -8,6 +8,7 @@ type SecurityEvent =
 
 type ProjectEvent =
   | { action: 'project.created'; subjectId: string; facts: Record<string, never> }
+  | { action: 'project.short_film_brief_saved'; subjectId: string; facts: { confirmed: boolean } }
   | { action: 'project.archived' | 'project.restored'; subjectId: string; facts: Record<string, never> }
   | { action: 'project.default_style_changed'; subjectId: string; facts: { assetId: string | null; versionId: string | null } }
   | { action: 'script.approved'; subjectId: string; facts: { episodeId: string } }
@@ -25,6 +26,7 @@ type ProjectEvent =
   | { action: 'script.idea_draft_created' | 'script.outline_draft_created'; subjectId: string; facts: { runId: string } }
   | { action: 'asset.approved' | 'asset.selection_changed'; subjectId: string; facts: { assetId: string } }
   | { action: 'asset.requirements_ready'; subjectId: string; facts: { runId: string } }
+  | { action: 'asset.short_film_drafts_created'; subjectId: string; facts: { assetCount: number } }
   | { action: 'asset.references_upgraded'; subjectId: string; facts: { targetVersionId: string; shotIds: string[] } }
   | { action: 'asset.archived' | 'asset.restored'; subjectId: string; facts: Record<string, never> }
   | { action: 'generation.submitted'; subjectId: string; facts: { manifestId: string } }

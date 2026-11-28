@@ -8,7 +8,7 @@ import pg from 'pg'
 
 const checks = [
   'account-boundaries', 'agent-tools', 'audit-events',
-  'script-original', 'script-analysis', 'idea-workflow', 'outline-workflow', 'script-suggestions', 'script-storyboard',
+  'script-original', 'script-analysis', 'idea-workflow', 'outline-workflow', 'short-film-workflow', 'script-suggestions', 'script-storyboard',
   'asset-requirements', 'asset-profiles', 'asset-version-locks', 'asset-impacts',
   'three-shots', 'shot-management', 'shot-asset-bindings', 'shot-blocking', 'world-state',
   'director-canvas', 'shot-continuity', 'shot-manifest', 'generation-jobs',

@@ -68,8 +68,17 @@ async function readExportPlan(projectId: string, accountId: string) {
     else if (shots.length !== selected.size) blockingMessage = '请在导演台为当前剧本的每个镜头批准正式视频。'
     else if (!isFinalVideoEncoderAvailable()) blockingMessage = '成片编码暂不可用，请检查 FFmpeg 配置。'
 
-    const plan: FinalVideoPlan = { hash, aspect, durationSeconds, shots: checklist, ...(blockingMessage ? { blockingMessage } : {}) }
-    return { plan, clips: shots.flatMap(({ id }) => {
+    const exportedAt = state.shortFilm
+      ? (await client.query<{ last_exported_at: Date }>(`
+          SELECT last_exported_at FROM manju_domain.short_film_briefs
+          WHERE project_id = $1 AND last_export_plan_hash = $2
+        `, [projectId, hash])).rows[0]?.last_exported_at.toISOString()
+      : undefined
+    const plan: FinalVideoPlan = {
+      hash, aspect, durationSeconds, shots: checklist,
+      ...(blockingMessage ? { blockingMessage } : {}), ...(exportedAt ? { exportedAt } : {}),
+    }
+    return { plan, shortFilm: Boolean(state.shortFilm), clips: shots.flatMap(({ id }) => {
       const clip = selected.get(id)
       return clip ? [clip] : []
     }) }
@@ -100,7 +109,7 @@ finalVideoRouter.post('/', async (req, res) => {
   const projectId = projectIdFrom(req.params)
   const { id: accountId } = res.locals.user as User
   const { planHash } = exportInput.parse(req.body)
-  const { plan, clips } = await readExportPlan(projectId, accountId)
+  const { plan, clips, shortFilm } = await readExportPlan(projectId, accountId)
   if (plan.hash !== planHash) throw new HttpError(409, '正式镜头或排序已变化，请刷新导出清单。')
   if (plan.blockingMessage || !plan.aspect) throw new HttpError(409, plan.blockingMessage ?? '成片暂不可导出。')
   if (activeExports.has(accountId)) throw new HttpError(409, '此账户已有正在导出的成片。')
@@ -121,6 +130,12 @@ finalVideoRouter.post('/', async (req, res) => {
         acceptRanges: false, cacheControl: false, lastModified: false, headers: { 'Content-Type': 'video/mp4' },
       }, (error) => error ? reject(error) : resolve())
     })
+    if (shortFilm) {
+      await pool.query(`
+        UPDATE manju_domain.short_film_briefs SET last_export_plan_hash = $2, last_exported_at = clock_timestamp()
+        WHERE project_id = $1
+      `, [projectId, planHash]).catch(() => console.warn('短片已下载，导出记录暂未保存。'))
+    }
   } catch (error) {
     if (controller.signal.aborted) return
     if (error instanceof FinalVideoEncodingError) {

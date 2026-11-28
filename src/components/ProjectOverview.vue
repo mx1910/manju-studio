@@ -1,16 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
-import type { CanvasProductionItem, Project } from '../../shared/domain.js'
-import { ApiError, api } from '../api'
+import { computed } from 'vue'
+import type { Project } from '../../shared/domain.js'
+import { useCanvasProduction } from '../useCanvasProduction'
 import ProjectFinalVideo from './ProjectFinalVideo.vue'
 
 type Destination = 'script' | 'assets' | 'director' | 'tasks'
 const props = defineProps<{ project: Project; busy: boolean }>()
 const emit = defineEmits<{ navigate: [destination: Destination]; archive: [archived: boolean] }>()
 
-const production = shallowRef<CanvasProductionItem[]>()
-const productionError = shallowRef('')
-let pending: AbortController | undefined
+const { production, productionError } = useCanvasProduction(() => props.project)
 const approved = computed(() => props.project.versions.find(version => version.id === props.project.approvedScriptId))
 const shotIds = computed(() => new Set(props.project.shots
   .filter(shot => !shot.archivedAt && shot.scriptVersionId === approved.value?.id)
@@ -28,34 +26,6 @@ const suggested = computed<{ destination: Destination; label: string }>(() => {
 })
 const exportUrl = computed(() => `/api/projects/${encodeURIComponent(props.project.id)}/export`)
 
-async function refreshProduction() {
-  pending?.abort()
-  pending = undefined
-  production.value = undefined
-  productionError.value = ''
-  const { id: projectId, approvedScriptId: versionId } = props.project
-  if (!versionId) return
-  const request = new AbortController()
-  pending = request
-  try {
-    const result = await api<{ versionId: string; items: CanvasProductionItem[] }>(
-      `/projects/${encodeURIComponent(projectId)}/canvas/${encodeURIComponent(versionId)}/production`,
-      { signal: AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]) },
-    )
-    if (pending !== request) return
-    if (result.versionId !== versionId) throw new ApiError(409, '制作数据与当前剧本版本不一致。')
-    production.value = result.items
-  } catch (cause) {
-    if (pending === request && !request.signal.aborted) {
-      productionError.value = cause instanceof ApiError ? cause.message : '暂时无法读取正式结果。'
-    }
-  } finally {
-    if (pending === request) pending = undefined
-  }
-}
-
-watch([() => props.project.id, () => props.project.approvedScriptId], refreshProduction, { immediate: true })
-onBeforeUnmount(() => pending?.abort())
 </script>
 
 <template>

@@ -1,4 +1,5 @@
 import type { ScriptScene, ScriptVersion } from '../shared/domain.ts'
+import { shortFilmDuration } from '../shared/domain.ts'
 import { HttpError } from './http.ts'
 import { classifyScriptLine } from './script.ts'
 
@@ -9,6 +10,7 @@ type ShotMarker = { number: number; seconds: number; start: number; end: number 
 type ScenePlan = { scene: ScriptScene; lines: ScriptLine[]; shots: ShotMarker[]; times: number[] }
 
 const maxShotSeconds = 120
+const shortFilmShotLimits = { minSeconds: 4, maxSeconds: 12, maxCount: 20 }
 const shotPrefix = /^镜头[ \t]*[：:]/u
 const shotMarker = /^镜头：[ \t]*(\d{1,3})｜[ \t]*(\d{1,3})秒$/u
 const timePrefix = /^时间[ \t]*[：:][ \t]*预计/u
@@ -163,8 +165,55 @@ function makeShot(scene: ScriptScene, text: string, sourceRange: SourceRange, se
   return { sceneId: scene.id, sourceRange, title: sceneTitle + suffix, description, seconds }
 }
 
-export function planScriptShots(version: ScriptVersion): ShotPlan[] {
+function planSceneShots(plan: ScenePlan, text: string, seconds: number, count: number): ShotPlan[] {
+  const { scene } = plan
+  const ranges = count === 1 ? [{ start: scene.start, end: scene.end }] : splitRanges(plan, text, count)
+  return ranges.map((range, index) => makeShot(
+    scene, text, range, Math.floor(seconds / count) + (index < seconds % count ? 1 : 0),
+    count === 1 ? undefined : index + 1,
+  ))
+}
+
+function planShortFilmShots(plans: ScenePlan[], text: string): ShotPlan[] {
+  const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
+  const allocations = plans.map((plan) => {
+    const { shots, times } = plan
+    if (shots.length || times.length !== 1 || times[0] < minSeconds) {
+      throw new HttpError(422, '短片的每个场次都需要有效的预计时长。')
+    }
+    return { plan, seconds: times[0], count: Math.ceil(times[0] / maxSeconds) }
+  })
+  const total = allocations.reduce((sum, scene) => sum + scene.seconds, 0)
+  if (total < shortFilmDuration.min || total > shortFilmDuration.max || plans.length > maxCount) {
+    throw new HttpError(422, `短片需控制在 ${shortFilmDuration.min} 至 ${shortFilmDuration.max} 秒及 ${maxCount} 个镜头内。`)
+  }
+
+  // Keep scene timings whenever they fit. If scene boundaries push the clip count
+  // over the export limit, trim the least duration needed and shift it to spare capacity.
+  let count = allocations.reduce((sum, scene) => sum + scene.count, 0)
+  let remaining = 0
+  while (count > maxCount) {
+    const removable = allocations.filter((scene) => scene.count > 1)
+    const loss = (scene: typeof allocations[number]) => scene.seconds - (scene.count - 1) * maxSeconds
+    const selected = removable.reduce((best, scene) => loss(scene) < loss(best) ? scene : best)
+    const removed = loss(selected)
+    selected.seconds -= removed
+    selected.count--
+    remaining += removed
+    count--
+  }
+  for (const scene of allocations) {
+    if (!remaining) break
+    const added = Math.min(remaining, scene.count * maxSeconds - scene.seconds)
+    scene.seconds += added
+    remaining -= added
+  }
+  return allocations.flatMap(({ plan, seconds, count }) => planSceneShots(plan, text, seconds, count))
+}
+
+export function planScriptShots(version: ScriptVersion, options?: { mode: 'short-film' }): ShotPlan[] {
   const { plans, markersValid } = planAnnotatedScenes(version)
+  if (options?.mode === 'short-film') return planShortFilmShots(plans, version.text)
   const fallback = Math.max(1, Math.round(60 / plans.length))
   return plans.flatMap((plan) => {
     const { scene, shots, times } = plan
@@ -177,11 +226,6 @@ export function planScriptShots(version: ScriptVersion): ShotPlan[] {
 
     // Invalid or ambiguous annotations retain the existing one-shot-per-scene behavior.
     const seconds = times.length === 1 && times[0] > 0 ? times[0] : fallback
-    const count = Math.ceil(seconds / maxShotSeconds)
-    const ranges = count === 1 ? [{ start: scene.start, end: scene.end }] : splitRanges(plan, version.text, count)
-    return ranges.map((range, index) => makeShot(
-      scene, version.text, range, Math.floor(seconds / count) + (index < seconds % count ? 1 : 0),
-      count === 1 ? undefined : index + 1,
-    ))
+    return planSceneShots(plan, version.text, seconds, Math.ceil(seconds / maxShotSeconds))
   })
 }

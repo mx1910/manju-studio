@@ -3,6 +3,7 @@ import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LayoutDashboard, Li
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
 import WorkspaceHome from './components/WorkspaceHome.vue'
+import ShortFilmStudio from './components/ShortFilmStudio.vue'
 import ProjectOverview from './components/ProjectOverview.vue'
 import ScriptStudio from './components/ScriptStudio.vue'
 import AssetStudio from './components/AssetStudio.vue'
@@ -18,15 +19,17 @@ import type {
 } from '../shared/domain'
 
 const { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-  openProject, createProject, mutate, navigate } = useWorkspace()
+  openProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate } = useWorkspace()
 const sections = [
+  { id: 'short-film', label: '剧情短片', description: '从创作需求开始，按步骤完成一集短片。', icon: Clapperboard },
   { id: 'overview', label: '项目概览', description: '查看当前作品的剧本、资产和镜头制作情况。', icon: LayoutDashboard },
   { id: 'script', label: '智能编剧', description: '整理创意和剧本，确认用于制作的版本。', icon: NotebookPen },
   { id: 'assets', label: '资产工作室', description: '维护角色、外观、场景、道具和画风。', icon: Layers3 },
   { id: 'director', label: '导演工作室', description: '编辑镜头、绑定资产版本并保存镜头生产清单。', icon: Film },
   { id: 'tasks', label: '任务与账户', description: '查看项目的生成任务、额度和账户信息。', icon: ListChecks },
 ] as const
-const activeSection = computed(() => sections.find((section) => section.id === page.value))
+const projectSections = computed(() => sections.filter(section => section.id !== 'short-film' || project.value?.shortFilm))
+const activeSection = computed(() => projectSections.value.find((section) => section.id === page.value))
 const initial = computed(() => Array.from(user.value?.displayName ?? '')[0] ?? '')
 const canvasUnsaved = shallowRef(false)
 const focusedShot = shallowRef<string>()
@@ -76,6 +79,10 @@ const suggestScript = (versionId: string) => post(`/script/versions/${versionId}
 const decideScriptSuggestion = ({ versionId, suggestionId, decision }: { versionId: string; suggestionId: string; decision: 'accepted' | 'rejected' }) =>
   post(`/script/versions/${versionId}/suggestions/${suggestionId}/decision`, { decision }, decision === 'accepted' ? '已保存为新草稿。' : '已拒绝该建议。')
 const approveScript = (versionId: string) => post('/script/approve', { versionId }, '已设为正式制作版本。')
+const prepareFilmAssets = () => {
+  const versionId = project.value?.approvedScriptId
+  if (versionId) return post('/short-film/assets', { versionId }, '已准备资产草案，可在资产工作室添加参考图并确认。')
+}
 const createShots = () => post('/shots/from-script', { versionId: project.value?.approvedScriptId ?? undefined }, '分镜草案已更新。')
 const createManualShot = (input: CreateShotInput) =>
   mutate('/shots', json('POST', input), '已添加镜头。', { refreshOnFailure: true })
@@ -128,7 +135,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <button v-if="desktopModelSettings" class="nav-item" type="button" :aria-current="page === 'model-settings' ? 'page' : undefined" :disabled="busy" @click="navigateTo('model-settings')"><Settings :size="17" /> 模型设置（试用）</button>
         <div v-if="project" class="sidebar-project">
           <p>{{ project.title }}</p>
-          <button v-for="section in sections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined"
+          <button v-for="section in projectSections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined"
             :disabled="busy || Boolean(project.archivedAt && section.id !== 'overview')" @click="navigateTo(section.id)">
             <component :is="section.icon" :size="17" /> {{ section.label }}
           </button>
@@ -152,10 +159,15 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
       <template v-else-if="project && activeSection">
         <header class="studio-header">
           <button class="breadcrumb" type="button" :disabled="busy" @click="navigateTo('home')"><ArrowLeft :size="15" /> 我的项目</button>
+          <button v-if="project.shortFilm && !project.archivedAt && page !== 'short-film'" class="breadcrumb" type="button" :disabled="busy"
+            @click="navigateTo('short-film')"><Clapperboard :size="15" /> 短片流程</button>
           <span class="studio-project">{{ project.title }}</span>
           <h1>{{ activeSection.label }}</h1>
           <p>{{ activeSection.description }}</p>
         </header>
+        <ShortFilmStudio v-if="page === 'short-film' && project.shortFilm" :key="project.id" :project="project" :busy="busy"
+          @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="createShots"
+          @navigate="navigateTo" />
         <ProjectOverview v-if="page === 'overview'" :key="project.id" :project="project" :busy="busy"
           @navigate="navigateTo" @archive="setProjectArchive" />
         <ScriptStudio v-if="page === 'script'" :key="project.id" :project="project" :busy="busy" :text-provider="textProvider"

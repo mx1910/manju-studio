@@ -21,7 +21,7 @@ const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
 <template>
   <header class="creative-heading">
     <h1>创作台</h1>
-    <p>新建短剧、整理分镜，或继续制作手上的作品。</p>
+    <p>新建作品、整理分镜，或继续制作手上的作品。</p>
   </header>
 
   <div class="creative-workbench">
@@ -32,7 +32,7 @@ const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
         <button v-if="recentProject" type="button" class="recent-project" :disabled="busy" @click="emit('open', recentProject.id)">
           <span class="recent-name">
             <strong>{{ recentProject.title }}</strong>
-            <small>{{ date.format(new Date(recentProject.updatedAt)) }}更新</small>
+            <small>{{ recentProject.mode === 'short-film' ? '剧情短片 · ' : '' }}{{ date.format(new Date(recentProject.updatedAt)) }}更新</small>
           </span>
           <ArrowRight :size="18" aria-hidden="true" />
         </button>
@@ -74,7 +74,7 @@ const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
         <span class="project-info">
           <strong>{{ item.title }}</strong>
           <small v-if="item.archivedAt">{{ date.format(new Date(item.archivedAt)) }}归档</small>
-          <small v-else>{{ date.format(new Date(item.updatedAt)) }}更新</small>
+          <small v-else>{{ item.mode === 'short-film' ? '剧情短片 · ' : '' }}{{ date.format(new Date(item.updatedAt)) }}更新</small>
         </span>
         <ArrowRight class="project-arrow" :size="18" aria-hidden="true" />
       </button>

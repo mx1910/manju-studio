@@ -1,13 +1,14 @@
 import { shallowRef } from 'vue'
 import { ApiConnectionError, ApiError, api, json } from './api'
-import type { Project, ProjectSummary, User } from '../shared/domain'
+import type { Project, ProjectSummary, ShortFilmBriefInput, ShortFilmSeed, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
-export type StudioPage = 'home' | 'overview' | 'script' | 'assets' | 'director' | 'tasks' | 'model-settings'
+export type StudioPage = 'home' | 'short-film' | 'overview' | 'script' | 'assets' | 'director' | 'tasks' | 'model-settings'
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
 export type ProjectStart = ProjectExample
+  | ({ mode: 'short-film' } & ShortFilmSeed)
   | { mode: 'idea'; text: string }
   | { mode: 'outline'; text: string; durationSeconds: number }
   | { mode: 'import'; text: string }
@@ -98,22 +99,29 @@ export function useWorkspace() {
 
   function remember(updated: Project) {
     project.value = updated
-    const { id, title, revision, createdAt, updatedAt, archivedAt } = updated
-    const summary = { id, title, revision, createdAt, updatedAt, ...(archivedAt ? { archivedAt } : {}) }
+    const { id, title, revision, createdAt, updatedAt, archivedAt, mode } = updated
+    const summary = { id, title, revision, createdAt, updatedAt, ...(archivedAt ? { archivedAt } : {}), ...(mode ? { mode } : {}) }
     const active = projects.value.filter((item) => item.id !== id)
     const archived = archivedProjects.value.filter((item) => item.id !== id)
     projects.value = archivedAt ? active : [summary, ...active]
     archivedProjects.value = archivedAt ? [summary, ...archived] : archived
   }
 
-  const openProject = (id: string, destination: StudioPage = 'overview') => run(async () => {
+  const openProject = (id: string, destination?: StudioPage) => run(async () => {
     project.value = await api<Project>(`/projects/${id}`)
-    page.value = project.value.archivedAt ? 'overview' : destination
+    page.value = project.value.archivedAt ? 'overview' : (destination ?? (project.value.shortFilm ? 'short-film' : 'overview'))
   })
 
   const createProject = (title: string, start?: ProjectStart) => run(async () => {
-    const created = await api<Project>('/projects', json('POST', { title }))
+    const shortFilm = typeof start === 'object' && start.mode === 'short-film' ? start : undefined
+    const created = await api<Project>('/projects', json('POST', shortFilm
+      ? { title, shortFilm: { sourceMode: shortFilm.sourceMode, sourceText: shortFilm.sourceText } }
+      : { title }))
     remember(created)
+    if (shortFilm) {
+      page.value = 'short-film'
+      return
+    }
     page.value = 'script'
     if (!start) return
     if (typeof start === 'string') {
@@ -122,7 +130,7 @@ export function useWorkspace() {
         : { mode: 'idea', text: threeShotIdea, localOnly: true }
       remember(await api<Project>(`/projects/${created.id}/script`, json('POST', input)))
       notice.value = start === 'script' ? '已导入三场范例剧本。' : '已用本地模板生成三场范例草稿。'
-    } else {
+    } else if (start.mode !== 'short-film') {
       const scriptPath = `/projects/${created.id}/script`
       try {
         const updated = 'file' in start
@@ -145,6 +153,49 @@ export function useWorkspace() {
       }
       notice.value = notices[start.mode]
     }
+  })
+
+  async function generateShortFilmDraft(current: Project) {
+    const brief = current.shortFilm
+    if (!brief?.confirmedAt || current.versions.length) return
+    const projectPath = `/projects/${current.id}`
+    const draftPath = current.source?.mode === 'outline' ? '/script/outline/resume' : '/script'
+    const input = draftPath !== '/script' ? {}
+      : brief.sourceMode === 'import' ? { mode: 'import', text: brief.sourceText }
+        : { mode: 'outline', text: brief.synopsis, durationSeconds: brief.durationSeconds, localOnly: true }
+    try {
+      remember(await api<Project>(`${projectPath}${draftPath}`, json('POST', input)))
+    } catch (cause) {
+      if (!(cause instanceof ApiError && cause.status === 401)) {
+        const saved = await api<Project>(projectPath).catch(() => null)
+        if (saved) remember(saved)
+      }
+      throw cause
+    }
+    notice.value = brief.sourceMode === 'import' ? '已保留剧本原稿，可在编剧台确认。' : '已生成单集剧本草稿，可在编剧台确认。'
+  }
+
+  const saveShortFilm = (input: ShortFilmBriefInput) => run(async () => {
+    const current = project.value
+    if (!current?.shortFilm || current.archivedAt) return
+    const projectPath = `/projects/${current.id}`
+    let updated: Project
+    try {
+      updated = await api<Project>(`${projectPath}/short-film`, json('PATCH', input))
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        const saved = await api<Project>(projectPath).catch(() => null)
+        if (saved) remember(saved)
+      }
+      throw cause
+    }
+    remember(updated)
+    notice.value = input.confirm ? '已确认短片需求。' : '已保存短片需求。'
+    if (input.confirm) await generateShortFilmDraft(updated)
+  })
+
+  const resumeShortFilm = () => run(async () => {
+    if (project.value && !project.value.archivedAt) await generateShortFilmDraft(project.value)
   })
 
   const mutate = (
@@ -176,5 +227,5 @@ export function useWorkspace() {
   }
 
   return { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-    openProject, createProject, mutate, navigate }
+    openProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate }
 }

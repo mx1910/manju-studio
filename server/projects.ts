@@ -34,6 +34,9 @@ import { shotCandidatesRouter } from './shot-candidates.ts'
 import { shotContinuityRouter } from './shot-continuity.ts'
 import { shotImagePlanRouter, shotVideoPlanRouter } from './shot-generation-plan.ts'
 import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
+import {
+  ensureShortFilmBriefConfirmed, readShortFilmBrief, saveShortFilmSeed, shortFilmBriefInput, shortFilmSceneBindings, shortFilmSeed,
+} from './short-film.ts'
 import { expandWithDeepSeek, textProvider } from './text-model.ts'
 import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
 
@@ -74,6 +77,7 @@ const upgradeReferencesInput = z.strictObject({
     .refine((items) => new Set(items.map(({ shotId }) => shotId)).size === items.length),
 })
 const shotTitle = requiredText(120).transform((value) => value.trim())
+const maxShotBindings = 30
 const shotIds = z.array(uuid).min(1).max(4000).refine((ids) => new Set(ids).size === ids.length)
 const shotInput = z.object({
   title: shotTitle,
@@ -81,16 +85,21 @@ const shotInput = z.object({
   composition: text(4000),
   seconds: z.number().int().min(1).max(120),
   aspect: z.enum(['9:16', '16:9', '1:1']),
-  bindings: z.array(bindingInput).max(30),
+  bindings: z.array(bindingInput).max(maxShotBindings),
 })
+const assetName = requiredText(120).transform((value) => value.trim())
 const assetInput = assetVersionInput.extend({
   type: z.enum(['character', 'look', 'location', 'prop', 'style']),
-  name: requiredText(120).transform((value) => value.trim()),
+  name: assetName,
   characterId: uuid.optional(),
 })
 
+function projectView(row: ProjectRow, state: ProjectState): Project {
+  return { ...projectSummary({ ...row, is_short_film: Boolean(state.shortFilm) }), ...state }
+}
+
 async function project(client: PoolClient, row: ProjectRow): Promise<Project> {
-  return { ...projectSummary(row), ...await readProjectState(client, row.id) }
+  return projectView(row, await readProjectState(client, row.id))
 }
 
 function ownedRow(row: ProjectRow | undefined): ProjectRow {
@@ -125,7 +134,7 @@ async function changeProject(
     if (existing.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
     const previous = await readProjectState(client, existing.id)
     const record = structuredClone(previous)
-    if (!(await change(record, client))) return { ...projectSummary(existing), ...previous }
+    if (!(await change(record, client))) return projectView(existing, previous)
     await writeProjectState(client, existing.id, userId, previous, record, false)
     const updated = await client.query<ProjectRow>(
       `UPDATE public.projects SET revision = revision + 1, updated_at = clock_timestamp()
@@ -147,6 +156,7 @@ async function addScript(
   } = {},
 ) {
   if (record.source) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
+  ensureShortFilmBriefConfirmed(record.shortFilm)
   if (textModel === 'deepseek' && textProvider !== 'deepseek') throw new HttpError(503, '请先配置 DeepSeek 密钥。')
   const source: SourceScript = { id: randomUUID(), mode, text, filename, createdAt: new Date().toISOString() }
   const generated = mode === 'import' || localOnly ? null
@@ -161,6 +171,14 @@ function findVersion(record: ProjectState, versionId: string): ScriptVersion {
   const version = record.versions.find((item) => item.id === versionId)
   if (!version) throw new HttpError(404, '找不到这个剧本版本。')
   return version
+}
+
+function shortFilmAssetContext(record: ProjectState, versionId: string) {
+  const brief = record.shortFilm
+  if (!brief) throw new HttpError(404, '这个项目没有短片需求。')
+  if (!brief.confirmedAt) throw new HttpError(409, '请先确认短片需求，再创建设计稿。')
+  if (record.approvedScriptId !== versionId) throw new HttpError(409, '请从当前正式剧本创建设计稿。')
+  return { brief, version: findVersion(record, versionId) }
 }
 
 function findAsset(record: ProjectState, assetId: string): Asset {
@@ -293,7 +311,10 @@ projectRouter.get('/', async (req, res) => {
   const user = res.locals.user as User
   const { archived } = z.object({ archived: z.enum(['true', 'false']).optional() }).parse(req.query)
   const { rows } = await pool.query<ProjectRow>(
-    `SELECT ${columns} FROM public.projects WHERE owner_id = $1 AND (archived_at IS NOT NULL) = $2 ORDER BY updated_at DESC, id DESC`,
+    `SELECT ${columns}, EXISTS (
+      SELECT 1 FROM manju_domain.short_film_briefs WHERE project_id = public.projects.id
+    ) AS is_short_film
+    FROM public.projects WHERE owner_id = $1 AND (archived_at IS NOT NULL) = $2 ORDER BY updated_at DESC, id DESC`,
     [user.id, archived === 'true'],
   )
   res.json(rows.map(projectSummary))
@@ -301,13 +322,14 @@ projectRouter.get('/', async (req, res) => {
 
 projectRouter.post('/', async (req, res) => {
   const user = res.locals.user as User
-  const { title } = z.object({ title: requiredText(120).transform((value) => value.trim()) }).parse(req.body)
+  const { title, shortFilm } = z.object({ title: shotTitle, shortFilm: shortFilmSeed.optional() }).parse(req.body)
   const created = await transaction(async (client) => {
     const { rows: [row] } = await client.query<ProjectRow>(
       `INSERT INTO public.projects (id, owner_id, title) VALUES ($1, $2, $3) RETURNING ${columns}`,
       [randomUUID(), user.id, title],
     )
     await provisionProject(client, row.id, user.id, row.title, row.created_at)
+    if (shortFilm) await saveShortFilmSeed(client, row.id, shortFilm)
     await recordProjectEvent(client, row.id, user.id, { action: 'project.created', subjectId: row.id, facts: {} })
     return project(client, row)
   })
@@ -318,6 +340,82 @@ projectRouter.get('/:id', async (req, res) => {
   const user = res.locals.user as User
   if (!uuid.safeParse(req.params.id).success) throw new HttpError(404, '找不到这个项目。')
   res.json(await readOwnedProject(req.params.id, user.id))
+})
+
+projectRouter.patch('/:id/short-film', async (req, res) => {
+  const id = uuid.safeParse(req.params.id)
+  if (!id.success) throw new HttpError(404, '找不到这个项目。')
+  const { revision, title, synopsis, durationSeconds, aspect, visualStyle, confirm } = shortFilmBriefInput.parse(req.body)
+  const { id: accountId } = res.locals.user as User
+  const result = await transaction(async (client) => {
+    const { rows: [row] } = await client.query<ProjectRow>(
+      `SELECT ${columns} FROM public.projects WHERE id = $1 AND owner_id = $2 FOR UPDATE`, [id.data, accountId],
+    )
+    if (!row) {
+      await recordSecurityEvent(client, { action: 'project.access_denied', accountId, projectId: id.data })
+      return null
+    }
+    if (row.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
+    const brief = await readShortFilmBrief(client, id.data)
+    if (!brief) throw new HttpError(404, '这个项目没有短片需求。')
+    const changed = synopsis !== brief.synopsis || durationSeconds !== brief.durationSeconds
+      || aspect !== brief.aspect || visualStyle !== brief.visualStyle
+    const confirmed = Boolean(confirm || (brief.confirmedAt && !changed))
+    if (!changed && title === row.title && confirmed === Boolean(brief.confirmedAt)) return project(client, row)
+    if (row.revision !== revision) throw new HttpError(409, '需求已在别处更新，请刷新项目再重试。')
+
+    await client.query(`
+      UPDATE manju_domain.short_film_briefs
+      SET synopsis = $2, duration_seconds = $3, aspect = $4, visual_style = $5,
+          confirmed_at = CASE WHEN NOT $6 THEN NULL WHEN $7 THEN clock_timestamp()
+                         ELSE COALESCE(confirmed_at, clock_timestamp()) END
+      WHERE project_id = $1
+    `, [id.data, synopsis, durationSeconds, aspect, visualStyle, confirmed, changed])
+    const { rows: [updated] } = await client.query<ProjectRow>(`
+      UPDATE public.projects SET title = $2, revision = revision + 1, updated_at = clock_timestamp()
+      WHERE id = $1 RETURNING ${columns}
+    `, [id.data, title])
+    if (title !== row.title) await client.query('UPDATE manju_domain.projects SET title = $2 WHERE id = $1', [id.data, title])
+    await recordProjectEvent(client, id.data, accountId, {
+      action: 'project.short_film_brief_saved', subjectId: id.data, facts: { confirmed },
+    })
+    return project(client, updated)
+  })
+  if (!result) throw new HttpError(404, '找不到这个项目。')
+  res.json(result)
+})
+
+projectRouter.post('/:id/short-film/assets', async (req, res) => {
+  const id = uuid.safeParse(req.params.id)
+  if (!id.success) throw new HttpError(404, '找不到这个项目。')
+  const { versionId } = versionAction.parse(req.body)
+  const { id: accountId } = res.locals.user as User
+  const current = await readOwnedProject(id.data, accountId)
+  if (current.archivedAt) throw new HttpError(409, '请先恢复已归档的项目。')
+  shortFilmAssetContext(current, versionId)
+  await generateAssetRequirements(id.data, versionId, accountId)
+
+  res.json(await changeProject(id.data, accountId, async (record, client) => {
+    const { brief, version } = shortFilmAssetContext(record, versionId)
+    const requirements = record.assetRequirements
+    if (requirements?.scriptVersionId !== versionId) throw new HttpError(409, '资产需求已变化，请刷新后重试。')
+    const sceneTitles = new Map(version.scenes.map(scene => [scene.id, scene.title]))
+    let assetCount = 0
+    for (const { type, name, sceneIds, existingAssetId } of requirements.items) {
+      if (existingAssetId) continue
+      if (!assetName.safeParse(name).success) throw new HttpError(422, '请将剧本中的角色或场景名称缩短到 120 字以内。')
+      const scenes = sceneIds.map(sceneId => sceneTitles.get(sceneId)).filter(Boolean).join('、')
+        .slice(0, 3600).replace(/[\uD800-\uDBFF]$/u, '')
+      const description = `${type === 'character' ? '角色' : '场景'}：${name}\n出现场次：${scenes}\n视觉风格：${brief.visualStyle}`
+      record.assets.push({ id: randomUUID(), type, name, versions: [newAssetVersion(record, type, { description })], approvedVersionId: null })
+      assetCount++
+    }
+    if (!assetCount) return false
+    await recordProjectEvent(client, id.data, accountId, {
+      action: 'asset.short_film_drafts_created', subjectId: versionId, facts: { assetCount },
+    })
+    return true
+  }))
 })
 
 projectRouter.post('/:id/archive', async (req, res) => {
@@ -571,17 +669,21 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     const sourceKey = ({ sceneId, sourceRange }: { sceneId: string; sourceRange?: Shot['sourceRange'] }) =>
       `${sceneId}/${sourceRange?.start}/${sourceRange?.end}`
     const covered = new Set(current.map(sourceKey))
-    const pending = planScriptShots(version).filter((shot) => !legacyScenes.has(shot.sceneId) && !covered.has(sourceKey(shot)))
+    const guidedOutline = Boolean(record.shortFilm && version.kind === 'template' && record.source?.mode === 'outline')
+    const pending = planScriptShots(version, guidedOutline ? { mode: 'short-film' } : undefined)
+      .filter((shot) => !legacyScenes.has(shot.sceneId) && !covered.has(sourceKey(shot)))
     if (!pending.length) return false
 
+    const brief = record.shortFilm?.confirmedAt ? record.shortFilm : undefined
+    const initialBindings = record.shortFilm ? shortFilmSceneBindings(record, version.id, maxShotBindings) : undefined
     for (const draft of pending) {
       record.shots.push({
         ...draft,
         id: randomUUID(),
         scriptVersionId: version.id,
-        composition: '',
-        aspect: '9:16',
-        bindings: [],
+        composition: brief ? `视觉风格：${brief.visualStyle}` : '',
+        aspect: brief?.aspect ?? '9:16',
+        bindings: initialBindings?.get(draft.sceneId) ?? [],
       })
     }
     await recordProjectEvent(client, req.params.id, user.id, {
@@ -599,11 +701,13 @@ projectRouter.post('/:id/shots', async (req, res) => {
     const version = findVersion(record, versionId)
     const scene = version.scenes.find((entry) => entry.id === sceneId)
     if (!scene) throw new HttpError(404, '找不到这个场次。')
+    const brief = record.shortFilm?.confirmedAt ? record.shortFilm : undefined
     const shot: Shot = {
       id: randomUUID(), scriptVersionId: versionId, sceneId, title,
       origin: 'manual', sourceRange: { start: scene.start, end: scene.end },
       description: scene.text.trim().slice(0, 4000).replace(/[\uD800-\uDBFF]$/u, '') || title,
-      composition: '', seconds: 6, aspect: '9:16', bindings: [],
+      composition: brief ? `视觉风格：${brief.visualStyle}` : '',
+      seconds: 6, aspect: brief?.aspect ?? '9:16', bindings: [],
     }
     record.shots.push(shot)
     await recordProjectEvent(client, req.params.id, user.id, {

@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg'
 import type { Asset, AssetProfile, AssetRequirement, AssetVersion, Project, ProjectMedia, ProjectSummary, ScriptScene, ScriptSuggestion, ScriptVersion, Shot, ShotManifest, SourceScript, StoryEvent } from '../../shared/domain.ts'
 import { assetRequirementNameKey } from '../asset-requirement-roles.ts'
 import type { ScriptAnalysis } from '../script-analysis.ts'
+import { readShortFilmBrief } from '../short-film.ts'
 
 export type ProjectState = Omit<Project, keyof ProjectSummary>
 
@@ -100,6 +101,7 @@ function groupBy<T>(rows: T[], getKey: (row: T) => string) {
 // The caller holds the project row lock for authorization and a consistent read across tables.
 export async function readProjectState(client: PoolClient, projectId: string): Promise<ProjectState> {
   const params = [projectId]
+  const shortFilm = await readShortFilmBrief(client, projectId)
   const { rows: [defaultStyle] } = await client.query<NonNullable<Project['defaultStyle']>>(`
     SELECT asset_id AS "assetId", asset_version_id AS "versionId"
     FROM manju_domain.project_style_selections WHERE project_id = $1
@@ -258,6 +260,7 @@ export async function readProjectState(client: PoolClient, projectId: string): P
   const versionsByAsset = groupBy(assetVersionRows, (row) => row.asset_id)
 
   return {
+    ...(shortFilm ? { shortFilm } : {}),
     ...(defaultStyle ? { defaultStyle } : {}),
     ...(storyEvents.length ? { storyEvents } : {}),
     source: origin ? {

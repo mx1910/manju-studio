@@ -167,5 +167,9 @@ export async function migrate() {
       const receipts = await readFile(new URL('./model/generation-provider-receipts.sql', import.meta.url), 'utf8')
       await client.query(receipts)
     })
+    await applyMigration(client, '034-short-film-briefs', async () => {
+      const briefs = await readFile(new URL('./model/short-film-briefs.sql', import.meta.url), 'utf8')
+      await client.query(briefs)
+    })
   })
 }
