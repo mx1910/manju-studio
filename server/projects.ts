@@ -158,7 +158,7 @@ async function addScript(
 ) {
   if (record.source) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
   ensureShortFilmBriefConfirmed(record.shortFilm)
-  if (textModel === 'deepseek' && textProvider !== 'deepseek') throw new HttpError(503, '请先配置 DeepSeek 密钥。')
+  if (textModel === 'deepseek' && textProvider !== 'deepseek') throw new HttpError(503, '请先配置文本模型。')
   const source: SourceScript = { id: randomUUID(), mode, text, filename, createdAt: new Date().toISOString() }
   const generated = mode === 'import' || localOnly ? null
     : await expandWithDeepSeek(mode, text, mode === 'outline' ? durationSeconds : undefined)

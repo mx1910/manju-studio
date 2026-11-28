@@ -18,10 +18,11 @@ async function closeJob(projectId, jobId, assetImage) {
       FROM manju_domain.generation_jobs job
       JOIN manju_domain.generation_job_approvals approval
         ON (approval.project_id, approval.job_id) = (job.project_id, job.id)
-      WHERE (job.project_id, job.id) = ($1, $2) AND approval.provider_id = 'agnes'
+      WHERE (job.project_id, job.id) = ($1, $2)
+        AND (approval.provider_id = 'agnes' OR approval.provider_id ~ '^desktop-(image|video)-[a-f0-9]{24}$')
     `, [projectId, jobId])
-    if (!job || job.state !== 'uncertain') return '找不到可以关闭的待核对 Agnes 任务。'
-    if (job.polling) return 'Agnes 视频仍在自动查回结果，请等待查询完成。'
+    if (!job || job.state !== 'uncertain') return '找不到可以关闭的待核对模型任务。'
+    if (job.polling) return '视频仍在自动查回结果，请等待查询完成。'
 
     await resolveUncertainGenerationJob({ projectId, jobId }, {
       state: 'failed', actualUnits: 0, failureCode: 'execution_failed',
@@ -32,7 +33,7 @@ async function closeJob(projectId, jobId, assetImage) {
 }
 
 if (!args.success) {
-  console.error('用法 node --env-file-if-exists=.env scripts/close-agnes-job.mjs 项目UUID 任务UUID --vendor-checked [--asset-image]\n确认 Agnes 任务无可取回的成片或图片后再运行。')
+  console.error('用法 node --env-file-if-exists=.env scripts/close-agnes-job.mjs 项目UUID 任务UUID --vendor-checked [--asset-image]\n在模型服务核实任务无可取回的成片或图片后再运行。')
   process.exitCode = 1
 } else {
   const [projectId, jobId, , assetImage] = args.data

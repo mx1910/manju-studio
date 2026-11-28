@@ -4,13 +4,13 @@
 
 ## Windows 试用版
 
-在 64 位 Windows 上双击 `ManjuStudio-0.1.7-Windows-x64-Setup.exe`。安装到当前 Windows 账号后会打开片场，后续可从开始菜单搜索「片场漫剧工作台」。片场界面优先使用独立的 Edge 应用窗口，也可以在浏览器打开。点击片场小窗口右上角的关闭按钮，会把它收起到 Windows 通知区域，已打开的页面可以继续使用。需要停止本地服务时，选择「退出片场」。
+在 64 位 Windows 上双击 `ManjuStudio-0.1.8-Windows-x64-Setup.exe`。安装到当前 Windows 账号后会打开片场，后续可从开始菜单搜索「片场漫剧工作台」。片场界面优先使用独立的 Edge 应用窗口，也可以在浏览器打开。点击片场小窗口右上角的关闭按钮，会把它收起到 Windows 通知区域，已打开的页面可以继续使用。需要停止本地服务时，选择「退出片场」。
 
 安装包内置运行环境、本地数据库和短片编码工具。注册账号、创建作品以及图片和视频的本地预览可直接使用。数据库和作品保存在 `%LOCALAPPDATA%\ManjuStudio\data`，重新安装保留这份数据。发布到公网的 SaaS 需要独立部署。
 
-登录后从左侧打开「模型设置（试用）」。文本填 DeepSeek API Key，图片和视频共用一个 Agnes API Key，可分别启用图片和视频模型。保存后选择「退出片场」，再从开始菜单打开。需要试用图片和视频时，可为当前账号补充本机额度。模型供应商的实际费用以其账单为准。密钥保存在本机数据目录的 `studio.env` 文件中，设置页只显示配置状态。
+登录后点击左下角账号名，打开「模型设置」。文本、图片和视频各填一组 API 基础 URL 和 API Key，点击「识别模型」后每组选一个。服务没有提供模型列表时可手动填写模型 ID。保存后选择「退出片场」，再从开始菜单打开。需要试用图片和视频时，可为当前账号补充本机额度。模型供应商的实际费用以其账单为准。密钥保存在本机数据目录的 `studio.env` 文件中，设置页只显示配置状态。
 
-在编剧工作室输入一句话或大纲后，可主动选择「用 DeepSeek 生成」。图片和视频沿用导演工作室的模型选择和额度确认。片场本机版可使用 Agnes 分镜图和文生视频，带首帧或参考图的视频需要由公开 HTTPS 部署向 Agnes 提供限时素材链接。[Agnes 配置](#agnes-分镜图与短片) · [DeepSeek 选项](#deepseek-文本联调配置)
+在编剧工作室输入一句话或大纲后，可选择「用已配置的文本模型生成」。资产工作室参考图和导演工作室分镜使用选定的图片模型，视频生成使用选定的视频模型。现有 DeepSeek 和 Agnes 配置会自动带入。其它地址需提供兼容的 Chat Completions、Images 或 Videos 接口。Agnes 视频首帧和参考图仍需公开 HTTPS 素材链接。[Agnes 配置](#agnes-分镜图与短片) · [DeepSeek 模型列表](https://api-docs.deepseek.com/zh-cn/api/list-models/)
 
 从源代码重新打包时，先运行 `npm.cmd ci`。构建机需要 Windows x64 版 Node.js、PostgreSQL、FFmpeg 和 Visual C++ 运行库文件，构建脚本可从现有工具安装位置取用。生成的安装包在 `outputs/windows`。
 
@@ -102,7 +102,7 @@ npm.cmd run grant:generation-units -- creator@example.com 100
 
 图片模式使用 Image 2.5 Flash 的 1K 输出，可带最多三张锁定的 PNG 或 JPEG 参考图，合计 5 MiB。短片模式可用 Video 2.5 Flash 或 Video 2.5，当前开放 720P、4 至 12 秒，支持文字、一个固定首帧或最多五张参考图。[图片模型](https://wiki.agnes-ai.com/en/docs/agnes-image-25-flash) · [视频模型](https://wiki.agnes-ai.com/en/docs/agnes-video-25) · [Flash 视频模型](https://wiki.agnes-ai.com/en/docs/agnes-video-25-flash)
 
-资产工作室的「生成参考图」使用 Agnes Image 2.5 Flash，根据所选版的资产描述和已配置画风出图。确认预计用量后开始生成，图片随新草稿保存。批准该版本后，新分镜可引用它。若显示「等待核对」，管理员可先在 Agnes 账单和任务记录核实，再用现有关闭命令加 `--asset-image` 标记处理预留额度。
+资产工作室的「生成参考图」使用已配置的图片模型，根据所选版的资产描述和已配置画风出图。确认预计用量后开始生成，图片随新草稿保存。批准该版本后，新分镜可引用它。若显示「等待核对」，管理员可先在供应商账单和任务记录核实，再用现有关闭命令加 `--asset-image` 标记处理预留额度。
 
 使用视频首帧或参考图时，设置 `MANJU_AGNES_MEDIA_ORIGIN` 为和 `MANJU_PUBLIC_ORIGIN` 一致的公开 HTTPS 地址，让 Agnes 能访问 `/api/provider-media/agnes/` 下的限时签名图。反向代理的访问日志应省略这条路径的查询参数。签名绑定已确认的任务及图片内容。首次部署可先使用文生视频，或在提供 HTTPS 地址后开放视频参考素材。
 

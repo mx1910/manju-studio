@@ -1,14 +1,28 @@
+import { createHash } from 'node:crypto'
 import { maxGenerationUnits } from '../shared/domain.ts'
 import { publicOrigin } from './http.ts'
+import { isOfficialAgnesBaseUrl, modelApiEndpoint } from './model-endpoint.ts'
+import { readRuntimeModelSlot } from './runtime-model-slots.ts'
 import { readServerSecret } from './secrets.ts'
 
 export const agnesProviderId = 'agnes'
+export const agnesImageModelId = 'agnes-image-2.5-flash'
 export const agnesVideoModelId = 'agnes-video-2.5'
 export const agnesVideoFlashModelId = 'agnes-video-2.5-flash'
 export const agnesVideoPollWindowMs = 30 * 60_000
 
 const apiOrigin = 'https://apihub.agnes-ai.com'
 const videoOutputOrigin = 'https://platform-outputs.agnes-ai.space'
+const agnesBaseUrl = `${apiOrigin}/v1`
+
+export interface MediaModelConfig {
+  providerId: string
+  modelId: string
+  apiKey: string
+  baseUrl: string
+  units: number
+  protocol: 'agnes' | 'compatible'
+}
 
 function readUnits(name: string): number | undefined {
   const configured = process.env[name]?.trim()
@@ -20,25 +34,65 @@ function readUnits(name: string): number | undefined {
   return value
 }
 
-function readConfig() {
-  const apiKey = readServerSecret('MANJU_AGNES_API_KEY')
-  if (!apiKey) return null
-  if (/[^\x21-\x7e]/u.test(apiKey)) throw new Error('Agnes 服务端凭据格式无效。')
+function configuredAgnesMediaOrigin() {
   const configuredMediaOrigin = process.env.MANJU_AGNES_MEDIA_ORIGIN?.trim()
   const mediaOrigin = configuredMediaOrigin && URL.parse(configuredMediaOrigin)
   if (configuredMediaOrigin && (!mediaOrigin || mediaOrigin.origin !== publicOrigin?.origin || mediaOrigin.href !== `${mediaOrigin.origin}/`)) {
     throw new Error('MANJU_AGNES_MEDIA_ORIGIN 必须与站点的公开 HTTPS 源地址一致。')
   }
+  return mediaOrigin ? mediaOrigin.origin : undefined
+}
+
+function readConfig() {
+  const apiKey = readServerSecret('MANJU_AGNES_API_KEY')
+  if (!apiKey) return null
+  if (/[^\x21-\x7e]/u.test(apiKey)) throw new Error('Agnes 服务端凭据格式无效。')
   return {
     apiKey,
     imageUnits: readUnits('MANJU_AGNES_IMAGE_UNITS'),
     videoUnitsPerSecond: readUnits('MANJU_AGNES_VIDEO_UNITS_PER_SECOND'),
     videoFlashUnitsPerSecond: readUnits('MANJU_AGNES_VIDEO_FLASH_UNITS_PER_SECOND'),
-    mediaOrigin: mediaOrigin ? mediaOrigin.origin : undefined,
+    mediaOrigin: configuredAgnesMediaOrigin(),
   }
 }
 
 export const agnesConfig = readConfig()
+
+type NativeModelRate = readonly [modelId: string, units: number | undefined, setting: string]
+
+function configuredMediaModel(kind: 'IMAGE' | 'VIDEO', legacy: readonly NativeModelRate[]): MediaModelConfig[] {
+  const selected = readRuntimeModelSlot(kind)
+  if (selected === null) return []
+  if (!selected) {
+    const key = agnesConfig?.apiKey
+    return key ? legacy.flatMap(([modelId, units]) => units === undefined ? [] : [{
+      providerId: agnesProviderId, modelId, apiKey: key, baseUrl: agnesBaseUrl, units, protocol: 'agnes',
+    }]) : []
+  }
+  const official = isOfficialAgnesBaseUrl(selected.baseUrl)
+  const supported = legacy.find(([modelId]) => modelId === selected.modelId)
+  if (official && !supported) return []
+  const protocol = official ? 'agnes' : 'compatible'
+  const baseUrl = official ? agnesBaseUrl : selected.baseUrl
+  // Include the destination in the persistent approval identity so saved tasks
+  // cannot be sent to a different gateway that happens to use the same model ID.
+  const endpointHash = createHash('sha256').update(baseUrl).digest('hex').slice(0, 24)
+  const providerId = official ? agnesProviderId : `desktop-${kind.toLowerCase()}-${endpointHash}`
+  const nativeUnits = official && supported ? supported[1] ?? readUnits(supported[2]) : undefined
+  return [{ ...selected, baseUrl, providerId, protocol, units: nativeUnits ?? 1 }]
+}
+
+export const [imageModelConfig] = configuredMediaModel('IMAGE', [
+  [agnesImageModelId, agnesConfig?.imageUnits, 'MANJU_AGNES_IMAGE_UNITS'],
+])
+export const videoModelConfigs = configuredMediaModel('VIDEO', [
+  [agnesVideoFlashModelId, agnesConfig?.videoFlashUnitsPerSecond, 'MANJU_AGNES_VIDEO_FLASH_UNITS_PER_SECOND'],
+  [agnesVideoModelId, agnesConfig?.videoUnitsPerSecond, 'MANJU_AGNES_VIDEO_UNITS_PER_SECOND'],
+])
+export const imageModelActive = Boolean(imageModelConfig)
+export const videoModelActive = videoModelConfigs.length > 0
+export const nativeVideoModelConfig = videoModelConfigs.find(config => config.protocol === 'agnes')
+export const agnesMediaOrigin = agnesConfig?.mediaOrigin ?? (nativeVideoModelConfig ? configuredAgnesMediaOrigin() : undefined)
 
 export class AgnesHttpError extends Error {
   readonly status: number
@@ -89,25 +143,46 @@ async function readResponse(response: Response, maxBytes: number): Promise<Buffe
   return boundedResponse(response, maxBytes)
 }
 
-export async function agnesJson(path: string, init: RequestInit, maxResponseBytes: number): Promise<unknown> {
-  if (!agnesConfig) throw new Error('Agnes credentials are not configured.')
-  const url = new URL(path, apiOrigin)
-  if (url.origin !== apiOrigin || url.username || url.password || url.hash
-    || !['/v1/images/generations', '/v1/videos', '/agnesapi'].includes(url.pathname)) {
-    throw new Error('Invalid Agnes API endpoint.')
+export async function readMediaProvider(config: MediaModelConfig, url: URL, init: RequestInit, maxResponseBytes: number,
+  accept = 'application/json'): Promise<Buffer> {
+  const base = new URL(config.baseUrl)
+  if (url.protocol !== base.protocol || url.origin !== base.origin || url.username || url.password || url.hash) {
+    throw new Error('Invalid media model endpoint.')
   }
-  const headers = new Headers({ Accept: 'application/json', Authorization: `Bearer ${agnesConfig.apiKey}` })
-  if (init.body) headers.set('Content-Type', 'application/json')
+  const headers = new Headers({ Accept: accept, Authorization: `Bearer ${config.apiKey}` })
+  if (typeof init.body === 'string') headers.set('Content-Type', 'application/json')
   const response = await fetch(url, { ...init, headers, redirect: 'error' })
-  const bytes = await readResponse(response, maxResponseBytes)
+  return readResponse(response, maxResponseBytes)
+}
+
+export async function mediaProviderJson(config: MediaModelConfig, target: string | URL, init: RequestInit,
+  maxResponseBytes: number): Promise<unknown> {
+  const url = typeof target === 'string' ? modelApiEndpoint(config.baseUrl, target) : target
+  const bytes = await readMediaProvider(config, url, init, maxResponseBytes)
   return JSON.parse(bytes.toString('utf8'))
 }
 
 export async function downloadAgnesOutput(value: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
   const url = URL.parse(value)
-  if (!url || ![apiOrigin, videoOutputOrigin].includes(url.origin) || url.username || url.password || url.hash) {
+  if (!url || url.protocol !== 'https:' || ![apiOrigin, videoOutputOrigin].includes(url.origin) || url.username || url.password || url.hash) {
     throw new AgnesOutputError('Unrecognized Agnes output address.')
   }
   const response = await fetch(url, { signal, redirect: 'error', headers: { Accept: 'video/mp4' } })
   return readResponse(response, maxBytes)
+}
+
+export async function downloadCompatibleImage(baseUrl: string, value: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
+  const base = new URL(baseUrl)
+  const url = URL.parse(value, base)
+  if (!url || url.protocol !== base.protocol || url.origin !== base.origin || url.username || url.password || url.hash) {
+    throw new AgnesOutputError('图片输出地址与配置的模型服务不同源。')
+  }
+  try {
+    const response = await fetch(url, { signal, redirect: 'error', headers: { Accept: 'image/png, image/jpeg, image/webp' } })
+    return await readResponse(response, maxBytes)
+  } catch {
+    // A generation may already be billable. An output download failure is
+    // not a definitive rejection of the initial paid submission.
+    throw new AgnesOutputError('无法读取模型返回的图片。')
+  }
 }

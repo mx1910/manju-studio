@@ -1,7 +1,7 @@
 import type { ProjectMedia, ShotGenerationReference, ShotImagePlan, ShotManifest } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
-import { agnesConfig, agnesProviderId } from './agnes.ts'
-import { agnesImageModel } from './agnes-image-provider.ts'
+import { imageModelConfig } from './agnes.ts'
+import { configuredImageModel } from './agnes-image-provider.ts'
 import { localImageProvider } from './local-image-provider.ts'
 
 type Reference = ShotGenerationReference
@@ -40,8 +40,12 @@ export interface ImageProvider {
 
 type ImageCatalog = Pick<ImageProvider, 'id' | 'name' | 'models'>
 const imageProviders: ImageCatalog[] = [localImageProvider]
-if (agnesConfig?.imageUnits !== undefined) {
-  imageProviders.push({ id: agnesProviderId, name: 'Agnes', models: [agnesImageModel] })
+if (imageModelConfig) {
+  imageProviders.push({
+    id: imageModelConfig.providerId,
+    name: imageModelConfig.protocol === 'agnes' ? 'Agnes' : '已配置图片服务',
+    models: [configuredImageModel],
+  })
 }
 
 export function imageModelOptions(input: Requirements, providers: readonly ImageCatalog[] = imageProviders): ShotImagePlan['models'] {

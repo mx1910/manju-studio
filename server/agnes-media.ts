@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { Router } from 'express'
 import { z } from 'zod'
 import type { ShotManifest } from '../shared/domain.ts'
-import { agnesConfig, agnesProviderId, agnesVideoFlashModelId, agnesVideoModelId } from './agnes.ts'
+import { agnesMediaOrigin, nativeVideoModelConfig, videoModelConfigs } from './agnes.ts'
 import { pool } from './db.ts'
 import type { ClaimedJob } from './generation-worker.ts'
 import { HttpError } from './http.ts'
@@ -44,17 +44,17 @@ function sign(apiKey: string, path: string, expires: string, sha256: string): Bu
 }
 
 export function signedAgnesMediaUrl(job: ClaimedJob, pin: MediaPin): string {
-  if (!agnesConfig?.mediaOrigin || job.kind !== 'video' || !imageMimes.has(pin.mime)
+  if (!agnesMediaOrigin || !nativeVideoModelConfig || job.kind !== 'video' || !imageMimes.has(pin.mime)
     || !digest.safeParse(pin.sha256).success || !Number.isSafeInteger(pin.size) || pin.size < 1 || pin.size > MAX_MEDIA_SIZE) {
     throw missingMedia()
   }
   const scope = linkScope.parse({ projectId: job.projectId, jobId: job.jobId, mediaId: pin.mediaId })
   const path = mediaPath(scope)
   const expires = String(Math.floor(Date.now() / 1000) + linkLifetimeSeconds)
-  const url = new URL(path, agnesConfig.mediaOrigin)
+  const url = new URL(path, agnesMediaOrigin)
   url.searchParams.set('expires', expires)
   url.searchParams.set('sha256', pin.sha256)
-  url.searchParams.set('signature', sign(agnesConfig.apiKey, path, expires, pin.sha256).toString('hex'))
+  url.searchParams.set('signature', sign(nativeVideoModelConfig.apiKey, path, expires, pin.sha256).toString('hex'))
   return url.href
 }
 
@@ -63,12 +63,12 @@ export const agnesMediaRouter = Router()
 agnesMediaRouter.get('/:projectId/:jobId/:mediaId', async (req, res) => {
   const scope = linkScope.safeParse(req.params)
   const link = query.safeParse(req.query)
-  if (!agnesConfig?.mediaOrigin || !scope.success || !link.success) throw missingMedia()
+  if (!agnesMediaOrigin || !nativeVideoModelConfig || !scope.success || !link.success) throw missingMedia()
 
   const { expires, sha256, signature } = link.data
   const now = Math.floor(Date.now() / 1000)
   if (Number(expires) <= now || Number(expires) > now + linkLifetimeSeconds
-    || !timingSafeEqual(Buffer.from(signature, 'hex'), sign(agnesConfig.apiKey, mediaPath(scope.data), expires, sha256))) {
+    || !timingSafeEqual(Buffer.from(signature, 'hex'), sign(nativeVideoModelConfig.apiKey, mediaPath(scope.data), expires, sha256))) {
     throw missingMedia()
   }
 
@@ -88,8 +88,9 @@ agnesMediaRouter.get('/:projectId/:jobId/:mediaId', async (req, res) => {
     JOIN public.project_media image ON (image.project_id, image.id) = (media.project_id, media.id)
       AND image.mime = media.mime_type AND octet_length(image.content) = media.size_bytes
     WHERE (job.project_id, job.id) = ($1, $2) AND job.kind = 'video' AND job.state IN ('running', 'uncertain')
-      AND approval.provider_id = $6 AND approval.model_id IN ($7, $8)
-  `, [projectId, jobId, mediaId, sha256, MAX_MEDIA_SIZE, agnesProviderId, agnesVideoModelId, agnesVideoFlashModelId])
+      AND approval.provider_id = $6 AND approval.model_id = ANY($7::text[])
+  `, [projectId, jobId, mediaId, sha256, MAX_MEDIA_SIZE, nativeVideoModelConfig.providerId,
+    videoModelConfigs.filter(config => config.protocol === 'agnes').map(config => config.modelId)])
   if (!media || !imageMimes.has(media.mime_type)) throw missingMedia()
 
   const { snapshot } = media

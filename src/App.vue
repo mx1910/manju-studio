@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LayoutDashboard, ListChecks, LogOut, NotebookPen, Settings } from '@lucide/vue'
+import { ArrowLeft, Clapperboard, Film, FolderOpen, Layers3, LayoutDashboard, ListChecks, NotebookPen } from '@lucide/vue'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
+import AccountMenu from './components/AccountMenu.vue'
 import WorkspaceHome from './components/WorkspaceHome.vue'
 import ShortFilmStudio from './components/ShortFilmStudio.vue'
 import ProjectOverview from './components/ProjectOverview.vue'
@@ -30,7 +31,6 @@ const sections = [
 ] as const
 const projectSections = computed(() => sections.filter(section => section.id !== 'short-film' || project.value?.shortFilm))
 const activeSection = computed(() => projectSections.value.find((section) => section.id === page.value))
-const initial = computed(() => Array.from(user.value?.displayName ?? '')[0] ?? '')
 const canvasUnsaved = shallowRef(false)
 const focusedShot = shallowRef<string>()
 
@@ -132,7 +132,6 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
       </button>
       <nav aria-label="工作台导航">
         <button class="nav-item" type="button" :aria-current="page === 'home' ? 'page' : undefined" :disabled="busy" @click="navigateTo('home')"><FolderOpen :size="17" /> 我的项目</button>
-        <button v-if="desktopModelSettings" class="nav-item" type="button" :aria-current="page === 'model-settings' ? 'page' : undefined" :disabled="busy" @click="navigateTo('model-settings')"><Settings :size="17" /> 模型设置（试用）</button>
         <div v-if="project" class="sidebar-project">
           <p>{{ project.title }}</p>
           <button v-for="section in projectSections" :key="section.id" class="nav-item" type="button" :aria-current="page === section.id ? 'page' : undefined"
@@ -141,11 +140,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           </button>
         </div>
       </nav>
-      <div class="sidebar-account">
-        <span class="avatar" aria-hidden="true">{{ initial }}</span>
-        <span class="account-name" :title="user.email">{{ user.displayName }}</span>
-        <button class="icon-button" type="button" title="退出登录" aria-label="退出登录" :disabled="busy" @click="leaveAccount"><LogOut :size="17" /></button>
-      </div>
+      <AccountMenu :display-name="user.displayName" :busy="busy" :model-settings="desktopModelSettings"
+        :settings-active="page === 'model-settings'" @settings="navigateTo('model-settings')" @sign-out="leaveAccount" />
     </aside>
 
     <main class="workspace-main">

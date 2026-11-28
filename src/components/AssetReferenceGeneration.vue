@@ -267,7 +267,7 @@ onBeforeUnmount(stopRequests)
       <label class="asset-image-consent">
         <input type="checkbox" :checked="consent === quoteIdentity(quote)" :disabled="locked || Boolean(loadError)"
           @change="consent = ($event.target as HTMLInputElement).checked ? quoteIdentity(quote) : ''" />
-        使用当前资产描述向 Agnes 提交生成，结果保存为待审核版本。
+        将当前资产描述发送给已配置的图片服务，结果保存为待审核版本。
       </label>
       <button type="button" class="button secondary"
         :disabled="locked || loading || Boolean(loadError) || consent !== quoteIdentity(quote)" @click="submit">
@@ -275,7 +275,7 @@ onBeforeUnmount(stopRequests)
       </button>
     </div>
     <p v-else-if="view && !loadError" class="muted">
-      当前版本无法生成参考图。请检查资产描述、参考图数量和 Agnes 图片模型配置，也可以上传已有参考图。
+      当前版本无法生成参考图。请检查资产描述、参考图数量和图片模型设置，也可以上传已有参考图。
     </p>
 
     <ul v-if="jobs.length" class="asset-image-jobs" aria-label="参考图生成记录" aria-live="polite">

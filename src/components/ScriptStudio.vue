@@ -27,7 +27,7 @@ const modes: Record<ScriptMode, { name: string; label: string; placeholder: stri
 const kinds: Record<ScriptKind, string> = {
   parsed: '原稿解析',
   template: '本地草稿',
-  generated: 'DeepSeek 草稿',
+  generated: '模型草稿',
   edited: '导演修订',
 }
 const segmentLabels: Record<ScriptSegment['kind'], string> = {
@@ -37,7 +37,7 @@ const segmentLabels: Record<ScriptSegment['kind'], string> = {
 }
 
 const mode = shallowRef<ScriptMode>('idea')
-const canUseDeepSeek = computed(() => mode.value !== 'import' && props.textProvider === 'deepseek')
+const canUseTextModel = computed(() => mode.value !== 'import' && props.textProvider === 'deepseek')
 const inputs = reactive<Record<ScriptMode, string>>({ idea: '', outline: '', import: '' })
 const durationSeconds = shallowRef<number | ''>(outlineDuration.default)
 const text = computed({
@@ -88,7 +88,7 @@ function submitSource(event: SubmitEvent) {
     if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < outlineDuration.min || duration > outlineDuration.max) return
     input.durationSeconds = duration
   }
-  if (canUseDeepSeek.value && event.submitter instanceof HTMLButtonElement && event.submitter.value === 'deepseek') {
+  if (canUseTextModel.value && event.submitter instanceof HTMLButtonElement && event.submitter.value === 'deepseek') {
     input.textModel = 'deepseek'
   }
   emit('addScript', input)
@@ -157,13 +157,13 @@ function saveEdit() {
             <FileText v-if="mode === 'import'" :size="17" /><Sparkles v-else :size="17" />
             {{ mode === 'import' ? '解析剧本' : '生成草稿' }}
           </button>
-          <button v-if="canUseDeepSeek" class="button secondary" type="submit" name="textModel" value="deepseek"
+          <button v-if="canUseTextModel" class="button secondary" type="submit" name="textModel" value="deepseek"
             aria-describedby="deepseek-draft-note" :disabled="busy || !text.trim()">
-            <Sparkles :size="17" aria-hidden="true" /> 用 DeepSeek 生成
+            <Sparkles :size="17" aria-hidden="true" /> 用已配置的文本模型生成
           </button>
         </div>
       </div>
-      <p v-if="canUseDeepSeek" id="deepseek-draft-note" class="muted entry-hint">选择 DeepSeek 生成会发送本次输入，并使用已配置密钥的额度。</p>
+      <p v-if="canUseTextModel" id="deepseek-draft-note" class="muted entry-hint">用文本模型生成时会发送本次输入，供应商可能会计费。</p>
     </form>
   </section>
 

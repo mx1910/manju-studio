@@ -1,25 +1,33 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { ProjectMedia, Shot } from '../shared/domain.ts'
-import { agnesConfig, agnesJson } from './agnes.ts'
+import { agnesImageModelId, downloadCompatibleImage, imageModelConfig, mediaProviderJson } from './agnes.ts'
+import type { MediaModelConfig } from './agnes.ts'
 import type { ImageProvider } from './image-provider.ts'
 import { MAX_MEDIA_SIZE, prepareImage } from './media.ts'
 
 type ImageRequest = Parameters<ImageProvider['submit']>[0]
 
-export const agnesImageModel: ImageProvider['models'][number] = {
-  id: 'agnes-image-2.5-flash',
-  name: 'Agnes Image 2.5 Flash · 1K',
+const compatibleModel = imageModelConfig?.protocol === 'compatible'
+const compatibleReferences = compatibleModel && /(?:^|\/)gpt-image-|(?:^|\/)chatgpt-image-latest$/iu.test(imageModelConfig.modelId)
+const compatibleSizes = { '1:1': '1024x1024', '9:16': '1024x1536', '16:9': '1536x1024' } as const
+
+export const configuredImageModel: ImageProvider['models'][number] = {
+  id: imageModelConfig?.modelId ?? agnesImageModelId,
+  name: compatibleModel ? imageModelConfig.modelId : 'Agnes Image 2.5 Flash · 1K',
   aspects: ['9:16', '16:9', '1:1'],
   supportsSeed: false,
-  referenceMimeTypes: ['image/png', 'image/jpeg'],
-  maxReferences: 3,
+  referenceMimeTypes: compatibleReferences ? ['image/png', 'image/jpeg', 'image/webp'] : ['image/png', 'image/jpeg'],
+  maxReferences: compatibleModel && !compatibleReferences ? 0 : 3,
   maxReferenceBytes: MAX_MEDIA_SIZE,
-  estimateUnits: () => agnesConfig?.imageUnits ?? null,
+  estimateUnits: () => imageModelConfig?.units ?? null,
 }
 
 const maxBase64Bytes = 4 * Math.ceil(MAX_MEDIA_SIZE / 3)
-const imageResponse = z.object({ data: z.tuple([z.object({ b64_json: z.string().min(1).max(maxBase64Bytes) })]) })
+const imageResponse = z.object({ data: z.tuple([z.object({
+  b64_json: z.string().min(1).max(maxBase64Bytes).nullish(),
+  url: z.string().min(1).max(8192).nullish(),
+})]) })
 const assetLabels = { character: '角色', look: '造型', location: '场景', prop: '道具', style: '画风' }
 const viewLabels = { front: '正面', side: '侧面', 'three-quarter': '四分之三侧面', back: '背面', overview: '全景', detail: '细节', other: '其他视角' }
 const positionLabels = { left: '左侧', center: '中央', right: '右侧' }
@@ -86,14 +94,14 @@ function imagePrompt({ manifest, references }: ImageRequest): string {
 
 function verifiedReferenceUris({ manifest, references }: ImageRequest): string[] {
   const pins = manifest.referenceMedia
-  if (!Array.isArray(pins) || pins.length !== references.length || references.length > agnesImageModel.maxReferences
-    || references.reduce((total, reference) => total + reference.bytes.byteLength, 0) > agnesImageModel.maxReferenceBytes) {
+  if (!Array.isArray(pins) || pins.length !== references.length || references.length > configuredImageModel.maxReferences
+    || references.reduce((total, reference) => total + reference.bytes.byteLength, 0) > configuredImageModel.maxReferenceBytes) {
     throw new Error('Agnes image reference limits or locked media count do not match.')
   }
   return references.map(({ mediaId, bytes, mime, size, sha256 }, index) => {
     const pin = pins[index]
     if (mediaId !== pin.mediaId || size !== pin.size || mime !== pin.mime || sha256 !== pin.sha256
-      || !agnesImageModel.referenceMimeTypes.includes(mime) || !size || size !== bytes.byteLength
+      || !configuredImageModel.referenceMimeTypes.includes(mime) || !size || size !== bytes.byteLength
       || createHash('sha256').update(bytes).digest('hex') !== sha256) {
       throw new Error('Agnes image reference no longer matches the locked media.')
     }
@@ -105,47 +113,64 @@ type AgnesImagePrompt = { modelId: string; prompt: string; aspect: Shot['aspect'
 type AgnesImageOutput = { mime: ProjectMedia['mime']; bytes: Buffer }
 
 async function requestAgnesImage(
-  { modelId, prompt, aspect }: AgnesImagePrompt, image: readonly string[], signal: AbortSignal,
+  config: MediaModelConfig, { modelId, prompt, aspect }: AgnesImagePrompt, image: readonly string[], signal: AbortSignal,
 ): Promise<AgnesImageOutput> {
-  const payload = {
+  const native = config.protocol === 'agnes'
+  const payload = native ? {
     model: modelId,
     prompt,
     size: '1K',
     ratio: aspect,
     ...(image.length ? { extra_body: { image, response_format: 'b64_json' } } : { return_base64: true }),
+  } : {
+    model: modelId,
+    prompt,
+    size: compatibleSizes[aspect],
+    n: 1,
+    ...(image.length ? { images: image.map(image_url => ({ image_url })) } : {}),
   }
-  const raw = await agnesJson('/v1/images/generations', {
+  const endpoint = !native && image.length ? 'images/edits' : 'images/generations'
+  const raw = await mediaProviderJson(config, endpoint, {
     method: 'POST', body: JSON.stringify(payload), signal,
   }, maxBase64Bytes + 65_536)
   const parsed = imageResponse.safeParse(raw)
-  if (!parsed.success) throw new Error('Agnes image response is missing a valid Base64 result.')
+  if (!parsed.success) throw new Error('Image model did not return a valid response.')
 
-  const encoded = parsed.data.data[0].b64_json
-  const bytes = Buffer.from(encoded, 'base64')
-  const canonical = bytes.toString('base64')
-  if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) {
-    throw new Error('Agnes image result uses invalid Base64.')
+  const { b64_json: encoded, url } = parsed.data.data[0]
+  let bytes: Buffer
+  if (encoded) {
+    bytes = Buffer.from(encoded, 'base64')
+    const canonical = bytes.toString('base64')
+    if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) {
+      throw new Error('Image result uses invalid Base64.')
+    }
+  } else if (!native && url) {
+    bytes = await downloadCompatibleImage(config.baseUrl, url, MAX_MEDIA_SIZE, signal)
+  } else {
+    throw new Error('Image model response does not contain image bytes.')
   }
-  const prepared = prepareImage('agnes-image', bytes)
+  const prepared = prepareImage('model-image', bytes)
   return { mime: prepared.metadata.mime, bytes }
 }
 
 export async function generateAgnesImage(input: ImageRequest, signal: AbortSignal): Promise<AgnesImageOutput> {
   const generation = input.manifest.generation
-  if (agnesConfig?.imageUnits === undefined || input.modelId !== agnesImageModel.id
+  const config = imageModelConfig
+  if (!config || input.modelId !== configuredImageModel.id
     || input.manifest.schemaVersion !== 1 || generation?.kind !== 'image'
     || generation.scope.mode !== 'full_shot' || generation.scope.shotId !== input.manifest.shot.id
-    || !agnesImageModel.aspects.includes(generation.parameters.aspect) || generation.parameters.seed !== undefined) {
+    || !configuredImageModel.aspects.includes(generation.parameters.aspect) || generation.parameters.seed !== undefined) {
     throw new Error('Invalid Agnes image input.')
   }
-  return requestAgnesImage({ modelId: input.modelId, prompt: imagePrompt(input), aspect: generation.parameters.aspect },
+  return requestAgnesImage(config, { modelId: input.modelId, prompt: imagePrompt(input), aspect: generation.parameters.aspect },
     verifiedReferenceUris(input), signal)
 }
 
 export async function generateAgnesAssetImage(input: AgnesImagePrompt, signal: AbortSignal): Promise<AgnesImageOutput> {
-  if (agnesConfig?.imageUnits === undefined || input.modelId !== agnesImageModel.id
+  const config = imageModelConfig
+  if (!config || input.modelId !== configuredImageModel.id
     || (input.aspect !== '1:1' && input.aspect !== '16:9') || !input.prompt.trim() || input.prompt.length > 12_000) {
     throw new Error('Invalid Agnes asset image input.')
   }
-  return requestAgnesImage(input, [], signal)
+  return requestAgnesImage(config, input, [], signal)
 }

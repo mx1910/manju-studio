@@ -475,17 +475,29 @@ export const shortFilmStyleLimit = 160
 
 export interface AddScriptInput { mode: ScriptMode; text: string; durationSeconds?: number; textModel?: 'deepseek' }
 
-export interface DesktopModelSettings {
-  text: { keyConfigured: boolean; active: boolean; model: 'deepseek-flash' | 'deepseek-v4-pro' }
-  agnes: {
-    keyConfigured: boolean
-    active: boolean
-    imageUnits: number | null
-    videoFlashUnits: number | null
-    videoUnits: number | null
-  }
+export type DesktopModelKind = 'text' | 'image' | 'video'
+
+export interface DesktopModelSlot {
+  baseUrl: string
+  model: string
+  keyConfigured: boolean
+  active: boolean
+}
+
+export interface DesktopModelSettings extends Record<DesktopModelKind, DesktopModelSlot> {
   availableUnits: string
   restartRequired: boolean
+}
+
+export type DesktopModelSettingsPatch = Partial<Record<DesktopModelKind, {
+  baseUrl?: string
+  model?: string
+  key?: string | null
+}>>
+
+export interface DesktopModelDiscovery {
+  models: { id: string; label: string }[]
+  source: 'remote' | 'built-in'
 }
 export const scriptDraftInputLimit = 8000
 export const scriptImportTextLimit = 80_000

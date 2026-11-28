@@ -1,19 +1,20 @@
 import { z } from 'zod'
 import type { ShotManifest, ShotVideoPlan } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
-import { AgnesOutputError, agnesConfig, agnesJson, agnesProviderId, agnesVideoFlashModelId, agnesVideoModelId, downloadAgnesOutput } from './agnes.ts'
+import { AgnesOutputError, agnesMediaOrigin, agnesVideoFlashModelId, downloadAgnesOutput, mediaProviderJson,
+  readMediaProvider, videoModelConfigs } from './agnes.ts'
+import type { MediaModelConfig } from './agnes.ts'
 import { maxGeneratedVideoBytes } from './generated-video.ts'
-
-const videoModels = [
-  { id: agnesVideoFlashModelId, name: 'Agnes Video 2.5 Flash', rate: 'videoFlashUnitsPerSecond' },
-  { id: agnesVideoModelId, name: 'Agnes Video 2.5', rate: 'videoUnitsPerSecond' },
-] as const
+import { modelApiEndpoint } from './model-endpoint.ts'
 
 const aspects: readonly ShotVideoPlan['aspect'][] = ['9:16', '16:9', '1:1']
+const compatibleVideoSizes = { '9:16': '720x1280', '16:9': '1280x720' } as const
+const compatibleVideoSeconds = [4, 8, 12]
 const maxReferences = 5
 const maxResponseBytes = 64 * 1024
-const videoId = z.string().min(1).max(256).regex(/^[a-zA-Z0-9_.-]+$/u)
+const videoId = z.string().min(1).max(256).regex(/^[a-zA-Z0-9_.-]+$/u).refine(id => id !== '.' && id !== '..')
 const createResponse = z.object({ video_id: videoId })
+const compatibleTask = z.object({ id: videoId })
 const pollResponse = z.object({
   status: z.enum(['queued', 'in_progress', 'completed', 'failed']),
   url: z.unknown().optional(),
@@ -23,10 +24,12 @@ type VideoRequirements = Pick<ShotVideoPlan, 'aspect' | 'seed' | 'durationSecond
   references: readonly Pick<ShotVideoPlan['references'][number], 'mediaId' | 'mime' | 'size' | 'sha256'>[]
 }
 type ReferenceUrl = { mediaId: string; url: string }
-type VideoStatus = { state: 'pending' } | { state: 'failed' } | { state: 'succeeded'; url: string }
+type VideoStatus = { state: 'pending' } | { state: 'failed' } | { state: 'succeeded'; url?: string }
 
-export function isAgnesVideoModel(modelId: string): boolean {
-  return videoModels.some(({ id }) => id === modelId)
+function requiredVideoModel(modelId: string): MediaModelConfig {
+  const config = videoModelConfigs.find(model => model.modelId === modelId)
+  if (!config) throw new Error('Video model is not configured.')
+  return config
 }
 
 export function agnesVideoReferences<T extends VideoRequirements['references'][number]>({ sourceImage, references }: {
@@ -56,26 +59,34 @@ function incompatibilities(input: VideoRequirements, mediaOrigin: string | undef
   return reasons
 }
 
+function compatibleIncompatibilities(input: VideoRequirements): string[] {
+  const reasons: string[] = []
+  if (input.aspect !== '9:16' && input.aspect !== '16:9') reasons.push('兼容视频接口支持横屏或竖屏。')
+  if (!compatibleVideoSeconds.includes(input.durationSeconds)) reasons.push('兼容视频接口支持 4、8 或 12 秒。')
+  if (input.seed !== undefined) reasons.push('兼容视频接口不支持指定种子。')
+  if (agnesVideoReferences(input).length) reasons.push('此兼容视频接口只支持一张已批准的首帧。')
+  return reasons
+}
+
 export function agnesVideoModelOptions(input: VideoRequirements): ShotVideoPlan['models'] {
-  const config = agnesConfig
-  if (!config) return []
-  const reasons = incompatibilities(input, config.mediaOrigin)
-  return videoModels.flatMap(({ id, name, rate }) => {
-    const unitsPerSecond = config[rate]
-    if (unitsPerSecond === undefined) return []
-    const estimate = unitsPerSecond * input.durationSeconds
-    return [{
-      providerId: agnesProviderId, providerName: 'Agnes', modelId: id, modelName: name, incompatibilities: reasons,
+  return videoModelConfigs.map(config => {
+    const native = config.protocol === 'agnes'
+    const reasons = native ? incompatibilities(input, agnesMediaOrigin) : compatibleIncompatibilities(input)
+    const estimate = config.units * input.durationSeconds
+    return {
+      providerId: config.providerId, providerName: native ? 'Agnes' : '已配置视频服务', modelId: config.modelId,
+      modelName: native ? config.modelId === agnesVideoFlashModelId ? 'Agnes Video 2.5 Flash' : 'Agnes Video 2.5' : config.modelId,
+      incompatibilities: reasons,
       estimatedUnits: reasons.length === 0 && Number.isSafeInteger(estimate) && estimate >= 0 && estimate <= maxGenerationUnits
         ? estimate : null,
-    }]
+    }
   })
 }
 
 function checkedMediaUrl(value: string, projectId: string, { mediaId, sha256 }: { mediaId: string; sha256: string }): string {
   const url = URL.parse(value)
   const segments = url?.pathname.split('/')
-  if (!url || !segments || url.origin !== agnesConfig?.mediaOrigin || url.protocol !== 'https:'
+  if (!url || !segments || url.origin !== agnesMediaOrigin || url.protocol !== 'https:'
     || url.username || url.password || url.hash || url.searchParams.get('sha256') !== sha256 || segments.length !== 7
     || segments.slice(0, 4).join('/') !== '/api/provider-media/agnes' || segments[4] !== projectId || segments[6] !== mediaId) {
     throw new Error('Agnes video requires a signed URL for the locked media.')
@@ -130,20 +141,43 @@ function videoPrompt(manifest: ShotManifest, referenceUrls: readonly ReferenceUr
   ].filter(Boolean).join('\n\n')
 }
 
-export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, references = [] }: {
+export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, firstFrameBytes, references = [] }: {
   modelId: string
   manifest: ShotManifest
   firstFrameUrl?: string
+  firstFrameBytes?: Buffer
   references?: readonly ReferenceUrl[]
 }, signal: AbortSignal): Promise<{ taskId: string }> {
+  const config = requiredVideoModel(modelId)
   const generation = manifest.generation
   if (generation?.kind !== 'video' || !Array.isArray(manifest.referenceMedia)) {
     throw new Error('Agnes video requires a locked video manifest.')
   }
   const requirements = { ...generation.parameters, sourceImage: generation.sourceImage, references: manifest.referenceMedia }
   const option = agnesVideoModelOptions(requirements).find((model) => model.modelId === modelId)
-  if (!option || option.estimatedUnits === null || Boolean(generation.sourceImage) !== Boolean(firstFrameUrl)) {
+  if (!option || option.estimatedUnits === null) {
     throw new Error('Agnes video cannot use the locked generation parameters.')
+  }
+  const { durationSeconds, aspect, seed } = generation.parameters
+  if (config.protocol === 'compatible') {
+    if (aspect === '1:1' || Boolean(generation.sourceImage) !== Boolean(firstFrameBytes) || references.length || firstFrameUrl) {
+      throw new Error('Compatible video request differs from the locked manifest.')
+    }
+    const response = await mediaProviderJson(config, 'videos', {
+      method: 'POST', signal, body: JSON.stringify({
+        model: modelId, prompt: videoPrompt(manifest, [], Boolean(firstFrameBytes)),
+        size: compatibleVideoSizes[aspect], seconds: String(durationSeconds),
+        ...(firstFrameBytes && generation.sourceImage ? {
+          input_reference: { image_url: `data:${generation.sourceImage.mime};base64,${firstFrameBytes.toString('base64')}` },
+        } : {}),
+      }),
+    }, maxResponseBytes)
+    const receipt = compatibleTask.safeParse(response)
+    if (!receipt.success) throw new Error('Video model did not return a receipt.')
+    return { taskId: receipt.data.id }
+  }
+  if (Boolean(generation.sourceImage) !== Boolean(firstFrameUrl) || firstFrameBytes) {
+    throw new Error('Agnes video source image differs from the locked manifest.')
   }
   const pins = agnesVideoReferences(requirements)
   const byId = new Map(references.map((reference) => [reference.mediaId, reference]))
@@ -159,8 +193,7 @@ export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, refer
     ? { mode: 'keyframe', first_frame: checkedMediaUrl(firstFrameUrl, manifest.projectId, generation.sourceImage) }
     : ordered.length ? { mode: 'reference', images: ordered.map(({ url }) => url) } : { mode: 'text' }
 
-  const { durationSeconds, aspect, seed } = generation.parameters
-  const response = await agnesJson('/v1/videos', {
+  const response = await mediaProviderJson(config, 'videos', {
     method: 'POST', signal, body: JSON.stringify({
       model: modelId, prompt: videoPrompt(manifest, ordered, Boolean(firstFrameUrl)),
       size: '720P', aspect_ratio: aspect, seconds: String(durationSeconds), n: 1,
@@ -173,22 +206,35 @@ export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, refer
 }
 
 export async function readAgnesVideoStatus(modelId: string, taskId: string, signal: AbortSignal): Promise<VideoStatus> {
-  if (!isAgnesVideoModel(modelId) || !videoId.safeParse(taskId).success) throw new Error('Invalid Agnes video receipt.')
-  const query = new URLSearchParams({ video_id: taskId, model_name: modelId })
-  const response = await agnesJson(`/agnesapi?${query}`, { method: 'GET', signal }, maxResponseBytes)
+  const config = requiredVideoModel(modelId)
+  if (!videoId.safeParse(taskId).success) throw new Error('Invalid video receipt.')
+  const url = config.protocol === 'agnes'
+    ? new URL('/agnesapi', config.baseUrl)
+    : modelApiEndpoint(config.baseUrl, `videos/${encodeURIComponent(taskId)}`)
+  if (config.protocol === 'agnes') url.search = new URLSearchParams({ video_id: taskId, model_name: modelId }).toString()
+  const response = await mediaProviderJson(config, url, { method: 'GET', signal }, maxResponseBytes)
+  if (config.protocol === 'compatible' && compatibleTask.safeParse(response).data?.id !== taskId) {
+    throw new Error('Video model response does not match the saved video receipt.')
+  }
   const task = pollResponse.safeParse(response)
   if (!task.success) throw new Error('Agnes did not return a valid video task state.')
   if (task.data.status === 'failed') return { state: 'failed' }
   if (task.data.status !== 'completed') return { state: 'pending' }
-  const { url } = task.data
-  if (typeof url !== 'string' || !url || url.length > 8192) {
+  if (config.protocol === 'compatible') return { state: 'succeeded' }
+  const outputUrl = task.data.url
+  if (typeof outputUrl !== 'string' || !outputUrl || outputUrl.length > 8192) {
     throw new AgnesOutputError('Agnes completed a video task without a valid output URL.')
   }
-  return { state: 'succeeded', url }
+  return { state: 'succeeded', url: outputUrl }
 }
 
-export async function downloadAgnesVideo(url: string, signal: AbortSignal): Promise<Buffer> {
-  const bytes = await downloadAgnesOutput(url, maxGeneratedVideoBytes, signal)
+export async function downloadAgnesVideo(modelId: string, taskId: string, url: string | undefined, signal: AbortSignal): Promise<Buffer> {
+  const config = requiredVideoModel(modelId)
+  if (!videoId.safeParse(taskId).success) throw new AgnesOutputError('Invalid video receipt.')
+  const bytes = config.protocol === 'agnes'
+    ? await downloadAgnesOutput(url ?? '', maxGeneratedVideoBytes, signal)
+    : await readMediaProvider(config, modelApiEndpoint(config.baseUrl, `videos/${encodeURIComponent(taskId)}/content`),
+      { signal }, maxGeneratedVideoBytes, 'video/mp4')
   if (bytes.length < 16 || bytes.toString('ascii', 4, 8) !== 'ftyp' || bytes.readUInt32BE(0) < 16 || bytes.readUInt32BE(0) > bytes.length) {
     throw new AgnesOutputError('Agnes did not return a valid MP4 video.')
   }

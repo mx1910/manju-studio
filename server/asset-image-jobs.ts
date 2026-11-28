@@ -4,8 +4,7 @@ import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type { AssetImageJob, AssetImageJobsView, AssetImageQuote, AssetType, User } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
-import { agnesImageModel } from './agnes-image-provider.ts'
-import { agnesProviderId } from './agnes.ts'
+import { imageModelConfig } from './agnes.ts'
 import { recordProjectEvent } from './audit.ts'
 import { canonicalJson } from './canonical-json.ts'
 import { transaction } from './db.ts'
@@ -75,7 +74,8 @@ const profileLabels: Record<string, string> = {
 export function hashAssetImagePlan(
   projectId: string, assetId: string, versionId: string, snapshot: AssetImageSnapshot, reservedUnits: number,
 ): string {
-  return createHash('sha256').update(canonicalJson({ projectId, assetId, versionId, snapshot, reservedUnits })).digest('hex')
+  const provider = imageModelConfig?.protocol === 'compatible' ? { providerId: imageModelConfig.providerId } : {}
+  return createHash('sha256').update(canonicalJson({ projectId, assetId, versionId, snapshot, reservedUnits, ...provider })).digest('hex')
 }
 
 function toJob(row: JobRow): AssetImageJob {
@@ -122,8 +122,10 @@ async function assetVersion(client: PoolClient, scope: Scope, versionId: string)
 function makeQuote(scope: Scope, versionId: string, version: QuoteContext): { quote: AssetImageQuote; snapshot: AssetImageSnapshot } | null {
   if (version.archived_at || version.reference_count >= MAX_ASSET_REFERENCES || !version.description.trim()) return null
   const aspect = version.kind === 'location' ? '16:9' : '1:1'
+  const config = imageModelConfig
+  if (!config) return null
   const model = imageModelOptions({ aspect, references: [] })
-    .find(({ providerId, modelId }) => providerId === agnesProviderId && modelId === agnesImageModel.id)
+    .find(({ providerId, modelId }) => providerId === config.providerId && modelId === config.modelId)
   if (!model?.estimatedUnits) return null
   const details = Object.entries(profileLabels).flatMap(([field, label]) => {
     const value = version.details?.[field]
@@ -182,7 +184,7 @@ assetImageJobsRouter.post('/', async (req, res) => {
     if (version.archived_at) throw new HttpError(409, '请先恢复已归档的资产。')
     if (version.reference_count >= MAX_ASSET_REFERENCES) throw new HttpError(409, '此资产版本的参考图片已达到上限。')
     const plan = makeQuote(scope, versionId, version)
-    if (!plan) throw new HttpError(409, '无法生成参考图，请检查资产描述和 Agnes 图片配置。')
+    if (!plan) throw new HttpError(409, '无法生成参考图，请检查资产描述和图片模型设置。')
     if (plan.quote.planHash !== planHash || plan.quote.estimatedUnits !== expectedUnits) {
       throw new HttpError(409, '图片设置或额度报价已变化，请刷新后重新确认。')
     }

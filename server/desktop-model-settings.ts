@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, open, rename, unlink } from 'node:fs/promises'
-import { isAbsolute, join, parse, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Router } from 'express'
 import { z } from 'zod'
 import { maxGenerationUnits } from '../shared/domain.ts'
-import type { DesktopModelSettings, User } from '../shared/domain.ts'
-import { agnesConfig } from './agnes.ts'
+import type { DesktopModelDiscovery, DesktopModelKind, DesktopModelSettings, DesktopModelSettingsPatch, User } from '../shared/domain.ts'
+import { imageModelActive, videoModelActive } from './agnes.ts'
 import { pool, transaction } from './db.ts'
 import { HttpError } from './http.ts'
-import { textProvider } from './text-model.ts'
+import { desktopModelEnvironmentEnabled, fetchModelCatalog, isModelIdentifier, isOfficialAgnesBaseUrl, normalizeModelBaseUrl } from './model-endpoint.ts'
+import { textModelActive } from './text-model.ts'
 
 const settingNames = {
   textKey: 'DEEPSEEK_API_KEY',
@@ -19,28 +20,52 @@ const settingNames = {
   imageUnits: 'MANJU_AGNES_IMAGE_UNITS',
   videoFlashUnits: 'MANJU_AGNES_VIDEO_FLASH_UNITS_PER_SECOND',
   videoUnits: 'MANJU_AGNES_VIDEO_UNITS_PER_SECOND',
+  textBaseUrl: 'MANJU_TEXT_BASE_URL',
+  textSlotKey: 'MANJU_TEXT_KEY',
+  textSlotModel: 'MANJU_TEXT_MODEL',
+  imageBaseUrl: 'MANJU_IMAGE_BASE_URL',
+  imageSlotKey: 'MANJU_IMAGE_KEY',
+  imageSlotModel: 'MANJU_IMAGE_MODEL',
+  videoBaseUrl: 'MANJU_VIDEO_BASE_URL',
+  videoSlotKey: 'MANJU_VIDEO_KEY',
+  videoSlotModel: 'MANJU_VIDEO_MODEL',
 } as const
 type SettingName = typeof settingNames[keyof typeof settingNames]
 type Settings = Partial<Record<SettingName, string>>
 const allowedNames = new Set<string>(Object.values(settingNames))
 const fileKeys = new Set<SettingName>([settingNames.textKeyFile, settingNames.agnesKeyFile])
-const unitKeys = [settingNames.imageUnits, settingNames.videoFlashUnits, settingNames.videoUnits] as const
+const modelKinds = ['text', 'image', 'video'] as const
+const slotNames = {
+  text: { baseUrl: settingNames.textBaseUrl, key: settingNames.textSlotKey, model: settingNames.textSlotModel },
+  image: { baseUrl: settingNames.imageBaseUrl, key: settingNames.imageSlotKey, model: settingNames.imageSlotModel },
+  video: { baseUrl: settingNames.videoBaseUrl, key: settingNames.videoSlotKey, model: settingNames.videoSlotModel },
+}
+const deepSeekBaseUrl = 'https://api.deepseek.com'
+const agnesBaseUrl = 'https://apihub.agnes-ai.com/v1'
+const agnesCatalog = {
+  image: [{ id: 'agnes-image-2.5-flash', label: 'Agnes Image 2.5 Flash' }],
+  video: [
+    { id: 'agnes-video-2.5-flash', label: 'Agnes Video 2.5 Flash' },
+    { id: 'agnes-video-2.5', label: 'Agnes Video 2.5' },
+  ],
+}
+const kindNames = { text: '文本', image: '图片', video: '视频' }
 const maxSettingsBytes = 65_536
 
-const key = z.string().trim().min(1).max(1024).regex(/^[\x21-\x7e]+$/u).nullable()
-const textModel = z.enum(['deepseek-flash', 'deepseek-v4-pro'])
-const units = z.number().int().min(1).max(maxGenerationUnits).nullable()
-const patchInput = z.strictObject({
-  text: z.strictObject({ key: key.optional(), model: textModel.optional() }).optional(),
-  agnes: z.strictObject({
-    key: key.optional(), imageUnits: units.optional(), videoFlashUnits: units.optional(), videoUnits: units.optional(),
-  }).optional(),
+const key = z.string().trim().min(1).max(1024).regex(/^[\x21-\x7e]+$/u)
+const baseUrlInput = z.string().trim().max(2048).transform((value, context) => {
+  const baseUrl = normalizeModelBaseUrl(value)
+  if (baseUrl) return baseUrl
+  context.addIssue({ code: 'custom', message: '模型服务地址无效。' })
+  return z.NEVER
 })
+const modelInput = z.string().trim().refine(value => value === '' || isModelIdentifier(value))
+const slotInput = z.strictObject({ baseUrl: baseUrlInput.optional(), key: key.nullable().optional(), model: modelInput.optional() })
+const patchInput = z.strictObject({ text: slotInput.optional(), image: slotInput.optional(), video: slotInput.optional() })
+const discoveryInput = z.strictObject({ kind: z.enum(modelKinds), baseUrl: baseUrlInput, key: key.optional() })
 const allowanceInput = z.strictObject({ units: z.number().int().min(1).max(100_000) })
 const configuredDirectory = process.env.MANJU_DESKTOP_SETTINGS_DIR?.trim()
-const settingsDirectory = process.env.MANJU_DESKTOP_CONTROL === '1' && process.env.MANJU_HOST === '127.0.0.1'
-  && configuredDirectory && isAbsolute(configuredDirectory)
-  && (process.platform !== 'win32' || /^[a-z]:[\\/]$/iu.test(parse(configuredDirectory).root))
+const settingsDirectory = desktopModelEnvironmentEnabled && configuredDirectory
   ? resolve(configuredDirectory) : undefined
 const expectedHost = `127.0.0.1:${Number(process.env.MANJU_PORT || 5173)}`
 const startupSettings = Object.fromEntries(Object.values(settingNames).map((name) => [name, process.env[name]])) as Settings
@@ -151,51 +176,128 @@ function normalizedValue(directory: string, name: SettingName, settings: Setting
   return value
 }
 
-function state(directory: string, settings: Settings, availableUnits: string): DesktopModelSettings {
-  const model = textModel.safeParse(settings[settingNames.textModel]?.trim())
+function hasExplicitSlot(settings: Settings, kind: DesktopModelKind) {
+  return Object.values(slotNames[kind]).some(name => settings[name] !== undefined)
+}
+
+function effectiveSlot(settings: Settings, kind: DesktopModelKind) {
+  if (hasExplicitSlot(settings, kind)) {
+    const names = slotNames[kind]
+    const model = settings[names.model]?.trim() ?? ''
+    return {
+      baseUrl: normalizeModelBaseUrl(settings[names.baseUrl] ?? '') ?? '',
+      key: settings[names.key]?.trim() || undefined,
+      keyFile: undefined,
+      model: isModelIdentifier(model) ? model : '',
+    }
+  }
+  if (kind === 'text') {
+    const model = settings[settingNames.textModel]?.trim() || 'deepseek-flash'
+    return {
+      baseUrl: deepSeekBaseUrl, model: isModelIdentifier(model) ? model : 'deepseek-flash',
+      key: settings[settingNames.textKey]?.trim() || undefined,
+      keyFile: settings[settingNames.textKeyFile]?.trim() || undefined,
+    }
+  }
   return {
-    text: {
-      keyConfigured: Boolean(settings[settingNames.textKey]?.trim() || settings[settingNames.textKeyFile]?.trim()),
-      active: textProvider === 'deepseek',
-      model: model.success ? model.data : 'deepseek-flash',
-    },
-    agnes: {
-      keyConfigured: Boolean(settings[settingNames.agnesKey]?.trim() || settings[settingNames.agnesKeyFile]?.trim()),
-      active: Boolean(agnesConfig && (agnesConfig.imageUnits || agnesConfig.videoFlashUnitsPerSecond || agnesConfig.videoUnitsPerSecond)),
-      imageUnits: readUnits(settings[settingNames.imageUnits]),
-      videoFlashUnits: readUnits(settings[settingNames.videoFlashUnits]),
-      videoUnits: readUnits(settings[settingNames.videoUnits]),
-    },
+    baseUrl: agnesBaseUrl,
+    model: kind === 'image' ? agnesCatalog.image[0].id
+      : readUnits(settings[settingNames.videoUnits]) ? agnesCatalog.video[1].id : agnesCatalog.video[0].id,
+    key: settings[settingNames.agnesKey]?.trim() || undefined,
+    keyFile: settings[settingNames.agnesKeyFile]?.trim() || undefined,
+  }
+}
+
+async function readSlotKey(directory: string, slot: ReturnType<typeof effectiveSlot>) {
+  if (!slot.keyFile) {
+    if (slot.key && !key.safeParse(slot.key).success) throw new HttpError(422, '本机模型密钥格式有误，请重新填写。')
+    return slot.key
+  }
+  if (slot.key) throw new HttpError(422, '本机模型密钥存在重复配置，请重新填写。')
+  try {
+    const handle = await open(resolve(directory, slot.keyFile), 'r')
+    try {
+      const info = await handle.stat()
+      if (!info.isFile() || info.size > 4096) throw new Error('Invalid secret file')
+      const bytes = Buffer.alloc(4097)
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
+      if (bytesRead > 4096) throw new Error('Secret file grew')
+      return key.parse(decodeSettings(bytes.subarray(0, bytesRead)).replace(/^\uFEFF/u, ''))
+    } finally { await handle.close() }
+  } catch {
+    throw new HttpError(422, '无法读取之前保存的 API Key，请重新填写。')
+  }
+}
+
+function sameOrigin(left: string, right: string) {
+  const origin = URL.parse(left)?.origin
+  return origin !== undefined && origin === URL.parse(right)?.origin
+}
+
+function state(directory: string, settings: Settings, availableUnits: string): DesktopModelSettings {
+  function slotState(kind: DesktopModelKind, running: boolean) {
+    const saved = effectiveSlot(settings, kind)
+    const startup = effectiveSlot(startupSettings, kind)
+    const keyFile = (value: string | undefined) => value ? resolve(directory, value) : undefined
+    const active = running && saved.baseUrl === startup.baseUrl && saved.model === startup.model
+      && saved.key === startup.key && keyFile(saved.keyFile) === keyFile(startup.keyFile)
+    return { baseUrl: saved.baseUrl, model: saved.model, keyConfigured: Boolean(saved.key || saved.keyFile), active }
+  }
+  return {
+    text: slotState('text', textModelActive),
+    image: slotState('image', imageModelActive),
+    video: slotState('video', videoModelActive),
     availableUnits,
     restartRequired: Object.values(settingNames).some((name) =>
       normalizedValue(directory, name, settings) !== normalizedValue(directory, name, startupSettings)),
   }
 }
 
-function applyPatch(current: Settings, patch: z.infer<typeof patchInput>): Settings {
+async function applyPatch(directory: string, current: Settings, patch: DesktopModelSettingsPatch): Promise<Settings> {
   const next = { ...current }
-  if (patch.text?.key !== undefined) {
-    delete next[settingNames.textKeyFile]
-    if (patch.text.key === null) delete next[settingNames.textKey]
-    else next[settingNames.textKey] = patch.text.key
-  }
-  if (patch.text?.model !== undefined) next[settingNames.textModel] = patch.text.model
-  if (patch.agnes?.key !== undefined) {
-    delete next[settingNames.agnesKeyFile]
-    if (patch.agnes.key === null) delete next[settingNames.agnesKey]
-    else next[settingNames.agnesKey] = patch.agnes.key
-  }
-  for (const field of ['imageUnits', 'videoFlashUnits', 'videoUnits'] as const) {
-    const value = patch.agnes?.[field]
-    if (value === null) delete next[settingNames[field]]
-    else if (value !== undefined) next[settingNames[field]] = String(value)
-  }
-  if (next[settingNames.agnesKey]?.trim() || next[settingNames.agnesKeyFile]?.trim()) {
-    if (unitKeys.some((name) => next[name]?.trim() && readUnits(next[name]) === null)) {
-      throw new HttpError(422, '请检查 Agnes 的生成额度设置。')
+  for (const kind of modelKinds) {
+    const changes = patch[kind]
+    if (!changes || Object.keys(changes).length === 0) continue
+    const previous = effectiveSlot(current, kind)
+    const baseUrl = changes.baseUrl ?? previous.baseUrl
+    if (!baseUrl) throw new HttpError(422, `请填写有效的${kindNames[kind]}模型 URL。`)
+    if (changes.key === undefined && (previous.key || previous.keyFile) && !sameOrigin(previous.baseUrl, baseUrl)) {
+      throw new HttpError(422, `更换${kindNames[kind]}模型的服务地址后，请填写该地址对应的 API Key 或清除旧密钥。`)
+    }
+    const model = changes.model ?? (baseUrl === previous.baseUrl ? previous.model : '')
+    if (model && kind !== 'text' && isOfficialAgnesBaseUrl(baseUrl) && !agnesCatalog[kind].some(option => option.id === model)) {
+      throw new HttpError(422, `请为 Agnes ${kindNames[kind]}服务选择片场支持的模型。`)
+    }
+    const names = slotNames[kind]
+    next[names.baseUrl] = baseUrl
+    next[names.model] = model
+    next[names.key] = (changes.key === undefined ? await readSlotKey(directory, previous) : changes.key) ?? ''
+    if (kind === 'text') {
+      delete next[settingNames.textKey]
+      delete next[settingNames.textKeyFile]
+    } else if (hasExplicitSlot(next, 'image') && hasExplicitSlot(next, 'video')) {
+      delete next[settingNames.agnesKey]
+      delete next[settingNames.agnesKeyFile]
     }
   }
   return next
+}
+
+async function discoverModels(
+  directory: string, { kind, baseUrl, key: suppliedKey }: z.infer<typeof discoveryInput>,
+): Promise<DesktopModelDiscovery> {
+  const saved = effectiveSlot(await readSettings(directory), kind)
+  const credential = suppliedKey ?? (sameOrigin(saved.baseUrl, baseUrl) ? await readSlotKey(directory, saved) : undefined)
+  if (!credential) throw new HttpError(422, '请填写这个服务地址对应的 API Key，再识别模型。')
+  const catalog = kind !== 'text' && isOfficialAgnesBaseUrl(baseUrl) ? agnesCatalog[kind] : undefined
+  try {
+    const models = await fetchModelCatalog(baseUrl, credential, kind)
+    const compatible = catalog ? models.filter(model => catalog.some(option => option.id === model.id)) : models
+    if (compatible.length || !catalog) return { models: compatible, source: 'remote' }
+  } catch (error) {
+    if (!catalog || !(error instanceof HttpError && error.status === 404)) throw error
+  }
+  return { models: catalog, source: 'built-in' }
 }
 
 async function availableAllowance(userId: string) {
@@ -236,13 +338,18 @@ desktopModelSettingsRouter.get('/', async (_req, res) => {
   res.json(state(directory, settings, allowance))
 })
 
+desktopModelSettingsRouter.post('/discover', async (req, res) => {
+  const directory = requireDirectory()
+  res.json(await discoverModels(directory, discoveryInput.parse(req.body)))
+})
+
 desktopModelSettingsRouter.patch('/', async (req, res) => {
   const directory = requireDirectory()
   const input = patchInput.parse(req.body)
   const { id } = res.locals.user as User
   const result = pendingPatch.then(async () => {
     const [current, allowance] = await Promise.all([readSettings(directory), availableAllowance(id)])
-    const next = applyPatch(current, input)
+    const next = await applyPatch(directory, current, input)
     const response = state(directory, next, allowance)
     if (Object.values(settingNames).some((name) => next[name] !== current[name])) await saveSettings(directory, next)
     return response

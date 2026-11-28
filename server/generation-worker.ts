@@ -48,7 +48,7 @@ const uuid = z.string().uuid()
 const agnesApprovalQuery = `
   SELECT 1 FROM manju_domain.generation_job_approvals approval
   WHERE (approval.project_id, approval.job_id) = (job.project_id, job.id)
-    AND approval.provider_id = 'agnes'`
+    AND (approval.provider_id = 'agnes' OR approval.provider_id ~ '^desktop-(image|video)-[a-f0-9]{24}$')`
 export const knownLocalApprovalQuery = `
   SELECT 1 FROM manju_domain.generation_job_approvals approval
   WHERE (approval.project_id, approval.job_id) = (job.project_id, job.id)

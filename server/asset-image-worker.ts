@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { PoolClient } from 'pg'
-import { agnesImageModel, generateAgnesAssetImage } from './agnes-image-provider.ts'
-import { agnesConfig, isAgnesSubmissionRefused } from './agnes.ts'
+import { configuredImageModel, generateAgnesAssetImage } from './agnes-image-provider.ts'
+import { imageModelConfig, isAgnesSubmissionRefused } from './agnes.ts'
 import { assetImageSnapshotSchema, hashAssetImagePlan } from './asset-image-jobs.ts'
 import { recordProjectEvent } from './audit.ts'
 import { transaction } from './db.ts'
@@ -167,7 +167,7 @@ export async function processAssetImageJob(
   const job = await claimNextAssetImageJob()
   if (!job) return false
   const snapshot = assetImageSnapshotSchema.safeParse(job.snapshot)
-  if (!snapshot.success || job.reservedUnits !== quotedUnits || snapshot.data.modelId !== agnesImageModel.id
+  if (!snapshot.success || job.reservedUnits !== quotedUnits || snapshot.data.modelId !== configuredImageModel.id
     || hashAssetImagePlan(job.projectId, job.assetId, job.baseVersionId, snapshot.data, job.reservedUnits) !== job.snapshotHash
     || !await startSubmission(job)) {
     await settleAssetImageJob(job, job.leaseToken, { state: 'failed', failureCode: 'invalid_plan' })
@@ -178,8 +178,8 @@ export async function processAssetImageJob(
   try {
     const result = await submit(snapshot.data, AbortSignal.timeout(imageRequestMs))
     const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[result.mime]
-    image = prepareImage(`asset-${job.assetId}-agnes.${extension}`, result.bytes)
-    if (image.metadata.mime !== result.mime) throw new Error('Agnes asset image type differs from the returned metadata.')
+    image = prepareImage(`asset-${job.assetId}-reference.${extension}`, result.bytes)
+    if (image.metadata.mime !== result.mime) throw new Error('Asset image type differs from the returned metadata.')
   } catch (error) {
     if (isAgnesSubmissionRefused(error)) {
       await settleAssetImageJob(job, job.leaseToken, { state: 'failed', failureCode: 'execution_failed' })
@@ -206,7 +206,7 @@ export function resolveUncertainAssetImageJob(key: JobKey): Promise<void> {
 }
 
 export function startAssetImageWorker(): () => Promise<void> {
-  const units = agnesConfig?.imageUnits
+  const units = imageModelConfig?.units
   let timer: ReturnType<typeof setTimeout> | undefined
   let active: Promise<void> | undefined
   let stopping = false
