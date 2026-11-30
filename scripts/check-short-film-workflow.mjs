@@ -179,12 +179,27 @@ const imported = await post('/projects', {
   title: '试读原稿', shortFilm: { sourceMode: 'import', sourceText: original },
 }, 201)
 assert.equal(imported.shortFilm.sourceText, original)
-await save(imported.id, { ...briefInput, revision: imported.revision, title: imported.title })
+const importedPath = `/projects/${imported.id}`
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2qkAAAAASUVORK5CYII=', 'base64')
+const uploadReference = session => fetch(new URL(`/api${importedPath}/media?filename=reference.png&purpose=short-film-reference`, origin), {
+  method: 'POST',
+  headers: { Cookie: session, Origin: origin.origin, 'Content-Type': 'application/octet-stream' },
+  body: png,
+})
+assert.equal((await uploadReference(outsider)).status, 404)
+const upload = await uploadReference(owner)
+assert.equal(upload.status, 201)
+const referenced = await upload.json()
+const referenceId = referenced.shortFilm.referenceMediaId
+assert.equal(referenced.media[0].id, referenceId)
+
+const importedBrief = { ...briefInput, revision: referenced.revision, title: imported.title, durationSeconds: 20, shotMode: 'scene' }
+await save(imported.id, importedBrief)
+assert.equal((await uploadReference(owner)).status, 409, 'A confirmed demand card retains its selected image.')
 const importedProject = await post(`/projects/${imported.id}/script`, { mode: 'import', text: original }, 201)
 assert.equal(importedProject.source.text, original)
 assert.equal(importedProject.versions[0].text, original)
 
-const importedPath = `/projects/${imported.id}`
 const designPath = `${importedPath}/short-film/assets`
 const versionId = importedProject.versions[0].id
 await request(designPath, 404, { session: outsider, body: { versionId } })
@@ -197,22 +212,30 @@ const manual = await post(`${importedPath}/assets`, {
 const matchingAsset = manual.assets[0]
 const designed = await post(designPath, { versionId })
 assert.equal(designed.assetRequirements.scriptVersionId, versionId)
-assert.equal(designed.assets.length, 4)
+assert.equal(designed.assets.length, 5)
 assert.deepEqual(designed.assets[0], matchingAsset, 'Recognized pre-existing assets must be preserved.')
 assert(designed.assets.every(asset => asset.approvedVersionId === null && asset.versions.length === 1))
 const firstLocation = designed.assets.find(asset => asset.type === 'location' && asset.name === '旧车站')
 const secondLocation = designed.assets.find(asset => asset.type === 'location' && asset.name === '回家路上')
 const unapprovedCharacter = designed.assets.find(asset => asset.type === 'character' && asset.name === '周言')
-assert(firstLocation && secondLocation && unapprovedCharacter)
+const referenceStyle = designed.assets.find(asset => asset.type === 'style')
+assert(firstLocation && secondLocation && unapprovedCharacter && referenceStyle)
+assert.deepEqual(referenceStyle.versions[0].mediaIds, [referenceId])
 assert(firstLocation.versions[0].description.includes('出现场次：第1场：旧车站'))
 assert(firstLocation.versions[0].description.includes('视觉风格：复古水彩'))
 assert.deepEqual((await post(designPath, { versionId })).assets, designed.assets, 'Repeat generation reuses prior drafts.')
-for (const asset of [firstLocation, secondLocation, matchingAsset]) {
-  await post(`${importedPath}/assets/${asset.id}/approve`, { versionId: asset.versions[0].id })
+for (const asset of [firstLocation, secondLocation, matchingAsset, referenceStyle]) {
+  const approved = await post(`${importedPath}/assets/${asset.id}/approve`, { versionId: asset.versions[0].id })
+  if (asset === referenceStyle) assert.equal(approved.defaultStyle.assetId, referenceStyle.id)
 }
 await post(`${importedPath}/assets/${secondLocation.id}/archive`, { archived: true })
 const bound = await post(`${importedPath}/shots/from-script`, { versionId })
 const [firstScene, secondScene] = importedProject.versions[0].scenes
+assert.deepEqual(bound.shots.map(shot => shot.seconds), [10, 10])
+assert(bound.shots[0].description.includes('林夏：请留下这张纸🌸。'))
+await save(imported.id, { ...importedBrief, revision: bound.revision, shotMode: 'auto' }, 409)
+const manifest = (await post(`${importedPath}/shots/${bound.shots[0].id}/manifests`, { kind: 'image' })).manifests.at(-1)
+assert(manifest.referenceMedia.some(reference => reference.mediaId === referenceId))
 for (const shot of bound.shots.filter(shot => shot.sceneId === firstScene.id)) {
   assert.deepEqual(shot.bindings.map(({ assetId, versionId }) => [assetId, versionId]), [
     [firstLocation.id, firstLocation.versions[0].id], [matchingAsset.id, matchingAsset.versions[0].id],

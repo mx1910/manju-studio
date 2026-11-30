@@ -53,7 +53,7 @@ export function deriveShortFilmProgress(project: Project, evidence: ProgressEvid
   const definitions: StageDefinition[] = [
     {
       key: 'brief', label: '需求确认', destination: 'overview', actionLabel: '编辑创作需求',
-      description: '确认故事、时长、画幅与视觉风格。', complete: evidence.briefConfirmed,
+      description: '确认故事、时长、画幅、视觉风格和拆分镜方式。', complete: evidence.briefConfirmed,
     },
     {
       key: 'script', label: '大纲与剧本', destination: 'script',
@@ -76,8 +76,9 @@ export function deriveShortFilmProgress(project: Project, evidence: ProgressEvid
     },
     {
       key: 'keyframes', label: '关键帧', destination: 'director', actionLabel: '制作关键帧',
-      description: shots.length ? `已批准 ${imageCount} / ${shots.length} 张关键帧，也可直接制作分镜视频。` : '可选用关键帧确定镜头画面。',
-      complete: shots.length > 0 && imageCount === shots.length, optional: true,
+      description: shots.length ? `已批准 ${imageCount} / ${shots.length} 张关键帧。批准后可用作对应视频的首帧。` : '先用关键帧确定镜头画面。',
+      complete: shots.length > 0 && imageCount === shots.length,
+      optional: shots.length > 0 && videoCount === shots.length,
     },
     {
       key: 'videos', label: '分镜视频', destination: 'director', actionLabel: '制作分镜视频',

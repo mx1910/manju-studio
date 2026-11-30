@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronDown, Clapperboard, Image, Puzzle, Sparkles, Video
 import { computed, nextTick, shallowRef, useId, useTemplateRef } from 'vue'
 import { mediaStarterPromptLimit, scriptDraftInputLimit, scriptImportTextLimit } from '../../shared/domain'
 import type { HomePromptDraft } from '../useWorkspace'
+import FilmReferenceInput from './FilmReferenceInput.vue'
 import { skillPresets } from './workspace/skill-presets'
 
 const props = defineProps<{ busy: boolean; textModel?: string; modelSettings: boolean }>()
@@ -58,6 +59,15 @@ const limit = computed(() => {
 })
 const overLimit = computed(() => prompt.value.length > limit.value)
 const canSubmit = computed(() => !props.busy && Boolean(prompt.value.trim()) && !overLimit.value)
+const promptHelp = computed(() => {
+  if (fromScript.value) return '进入需求确认，导入时保留剧本原文。'
+  if (mode.value === 'short-film' && props.textModel) return '先用配置的文本模型整理需求，确认后再生成剧本。'
+  return active.value.help
+})
+
+function selectReference(reference?: File) {
+  draft.value = { ...draft.value, reference }
+}
 
 function chooseSource(filmSource: HomePromptDraft['filmSource']) {
   draft.value = { ...draft.value, filmSource }
@@ -125,6 +135,8 @@ async function usePreset(seed: string) {
         {{ busy ? '正在准备…' : active.action }} <ArrowUpRight :size="17" aria-hidden="true" />
       </button>
     </div>
+    <FilmReferenceInput v-if="mode === 'short-film'" class="prompt-reference" :disabled="busy"
+      :filename="draft.reference?.name" @select="selectReference" @remove="selectReference()" />
     <div v-if="mode === 'agent'" v-show="pickerOpen" :id="pickerId" ref="picker" class="preset-picker" role="group" aria-label="可用创作模板">
       <button v-for="preset in skillPresets" :key="preset.title" type="button" class="button secondary preset-option"
         :disabled="busy" :aria-label="`使用${preset.title}模板`" @click="usePreset(preset.seed)">
@@ -136,7 +148,7 @@ async function usePreset(seed: string) {
     </div>
     <div class="prompt-meta">
       <p :id="helpId" :class="{ 'prompt-overflow': overLimit }" :role="overLimit ? 'status' : undefined">
-        {{ overLimit ? `当前模式最多支持 ${limit} 个字符，请缩短内容。` : active.help }}
+        {{ overLimit ? `当前模式最多支持 ${limit} 个字符，请缩短内容。` : promptHelp }}
       </p>
       <span class="prompt-count" aria-hidden="true">{{ prompt.length }} / {{ limit }}</span>
     </div>
@@ -150,6 +162,7 @@ async function usePreset(seed: string) {
 <style scoped>
 .prompt-model { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 5px; color: #d2c0ef; font-size: 13px; }
 .prompt-model span { overflow-wrap: anywhere; }
+.prompt-reference { margin-top: 12px; }
 .prompt-sheet {
   min-width: 0;
   padding: clamp(16px, 2.5vw, 26px);

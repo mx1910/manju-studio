@@ -21,6 +21,7 @@ export const shortFilmBriefInput: z.ZodType<ShortFilmBriefInput> = z.strictObjec
   durationSeconds: z.number().int().min(shortFilmDuration.min).max(shortFilmDuration.max),
   aspect: z.enum(['9:16', '16:9', '1:1']),
   visualStyle: requiredText(shortFilmStyleLimit).transform(value => value.trim()),
+  shotMode: z.enum(['auto', 'scene']).optional(),
   confirm: z.boolean().optional(),
 })
 
@@ -49,14 +50,15 @@ export async function saveShortFilmSeed(client: PoolClient, projectId: string, s
 }
 
 export async function readShortFilmBrief(client: PoolClient, projectId: string): Promise<ShortFilmBrief | undefined> {
-  const { rows: [row] } = await client.query<Omit<ShortFilmBrief, 'confirmedAt'> & { confirmed_at: Date | null }>(`
+  const { rows: [row] } = await client.query<Omit<ShortFilmBrief, 'confirmedAt' | 'referenceMediaId'> & { confirmed_at: Date | null; reference_media_id: string | null }>(`
     SELECT source_mode AS "sourceMode", source_text AS "sourceText", synopsis, duration_seconds AS "durationSeconds",
-           aspect, visual_style AS "visualStyle", confirmed_at
+           aspect, visual_style AS "visualStyle", shot_mode AS "shotMode", reference_media_id, confirmed_at
     FROM manju_domain.short_film_briefs WHERE project_id = $1
   `, [projectId])
   if (!row) return undefined
-  const { confirmed_at, ...brief } = row
-  return { ...brief, ...(confirmed_at ? { confirmedAt: confirmed_at.toISOString() } : {}) }
+  const { confirmed_at, reference_media_id, ...brief } = row
+  return { ...brief, ...(confirmed_at ? { confirmedAt: confirmed_at.toISOString() } : {}),
+    ...(reference_media_id ? { referenceMediaId: reference_media_id } : {}) }
 }
 
 export function ensureShortFilmBriefConfirmed(brief: ShortFilmBrief | undefined) {

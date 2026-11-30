@@ -218,8 +218,21 @@ function planShortFilmShots(plans: ScenePlan[], text: string, targetSeconds?: nu
   return allocations.flatMap(({ plan, seconds, count }) => planSceneShots(plan, text, seconds, count))
 }
 
-export function planScriptShots(version: ScriptVersion, options?: { mode: 'short-film'; targetSeconds?: number }): ShotPlan[] {
+export function planScriptShots(version: ScriptVersion, options?: {
+  mode: 'short-film'; targetSeconds?: number; oneShotPerScene?: boolean
+}): ShotPlan[] {
   const { plans, markersValid } = planAnnotatedScenes(version)
+  if (options?.oneShotPerScene && options.targetSeconds !== undefined) {
+    const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
+    const total = options.targetSeconds
+    const count = plans.length
+    if (!count || count > maxCount || total < count * minSeconds || total > count * maxSeconds) {
+      throw new HttpError(422, `每场一镜需要每镜 ${minSeconds} 至 ${maxSeconds} 秒，最多 ${maxCount} 场。请调整场次、总时长，或选择自动拆分。`)
+    }
+    return plans.flatMap((plan, index) => planSceneShots(
+      plan, version.text, Math.floor(total / count) + Number(index < total % count), 1,
+    ))
+  }
   if (options?.mode === 'short-film') return planShortFilmShots(plans, version.text, options.targetSeconds)
   const fallback = Math.max(1, Math.round(60 / plans.length))
   return plans.flatMap((plan) => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { ProjectMedia, Shot } from '../shared/domain.ts'
-import { agnesImageModelId, downloadCompatibleImage, imageModelConfig, mediaProviderJson } from './agnes.ts'
+import { agnesImageCatalog, downloadCompatibleImage, imageModelConfig, mediaProviderJson } from './agnes.ts'
 import type { MediaModelConfig } from './agnes.ts'
 import type { ImageProvider } from './image-provider.ts'
 import { MAX_MEDIA_SIZE, prepareImage } from './media.ts'
@@ -11,10 +11,12 @@ type ImageRequest = Parameters<ImageProvider['submit']>[0]
 const compatibleModel = imageModelConfig?.protocol === 'compatible'
 const compatibleReferences = compatibleModel && /(?:^|\/)gpt-image-|(?:^|\/)chatgpt-image-latest$/iu.test(imageModelConfig.modelId)
 const compatibleSizes = { '1:1': '1024x1024', '9:16': '1024x1536', '16:9': '1536x1024' } as const
+const imageModelId = imageModelConfig?.modelId ?? agnesImageCatalog[0].id
+const nativeImage = compatibleModel ? undefined : agnesImageCatalog.find(model => model.id === imageModelId)
 
 export const configuredImageModel: ImageProvider['models'][number] = {
-  id: imageModelConfig?.modelId ?? agnesImageModelId,
-  name: compatibleModel ? imageModelConfig.modelId : 'Agnes Image 2.5 Flash · 1K',
+  id: imageModelId,
+  name: nativeImage ? `${nativeImage.label} · 1K` : imageModelId,
   aspects: ['9:16', '16:9', '1:1'],
   supportsSeed: false,
   referenceMimeTypes: compatibleReferences ? ['image/png', 'image/jpeg', 'image/webp'] : ['image/png', 'image/jpeg'],

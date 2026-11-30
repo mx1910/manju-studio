@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { maxGenerationUnits } from '../shared/domain.ts'
 import type { DesktopModelDiscovery, DesktopModelKind, DesktopModelSettings, DesktopModelSettingsPatch, User } from '../shared/domain.ts'
 import { normalizeModelKeyInput } from '../shared/model-address.ts'
-import { imageModelActive, videoModelActive } from './agnes.ts'
+import { agnesImageCatalog, imageModelActive, videoModelActive } from './agnes.ts'
 import { pool, transaction } from './db.ts'
 import { HttpError } from './http.ts'
 import { desktopModelEnvironmentEnabled, fetchModelCatalog, isModelIdentifier, isOfficialAgnesBaseUrl, ModelCatalogUnavailable, normalizeModelBaseUrl } from './model-endpoint.ts'
@@ -45,7 +45,7 @@ const deepSeekBaseUrl = 'https://api.deepseek.com'
 const agnesBaseUrl = 'https://apihub.agnes-ai.com/v1'
 const agnesCatalog = {
   text: [{ id: 'agnes-2.5-flash', label: 'Agnes 2.5 Flash' }],
-  image: [{ id: 'agnes-image-2.5-flash', label: 'Agnes Image 2.5 Flash' }],
+  image: [...agnesImageCatalog],
   video: [
     { id: 'agnes-video-2.5-flash', label: 'Agnes Video 2.5 Flash' },
     { id: 'agnes-video-2.5', label: 'Agnes Video 2.5' },

@@ -187,5 +187,13 @@ export async function migrate() {
       const generation = await readFile(new URL('./model/script-text-generation.sql', import.meta.url), 'utf8')
       await client.query(generation)
     })
+    await applyMigration(client, '039-short-film-visual-brief', async () => {
+      const brief = await readFile(new URL('./model/short-film-visual-brief.sql', import.meta.url), 'utf8')
+      await client.query(brief)
+    })
+    await applyMigration(client, '040-short-film-proposals', async () => {
+      const proposals = await readFile(new URL('./model/short-film-proposals.sql', import.meta.url), 'utf8')
+      await client.query(proposals)
+    })
   })
 }

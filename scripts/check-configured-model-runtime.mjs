@@ -5,37 +5,42 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const mode = process.argv[2]
+const modes = ['desktop', 'server', 'native-desktop', 'native-image-21', 'disabled']
 if (!mode) {
-  for (const test of ['desktop', 'server', 'native-desktop', 'disabled']) {
+  for (const test of modes) {
     const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), test], { stdio: 'inherit' })
     assert.equal(result.status, 0, test)
   }
   console.log('Independent model generation slots, native fallbacks, and output boundaries passed.')
   process.exit(0)
 }
-assert(['desktop', 'server', 'native-desktop', 'disabled'].includes(mode))
+assert(modes.includes(mode))
 for (const name of Object.keys(process.env)) {
   if (/^(?:MANJU_|DEEPSEEK_)/iu.test(name)) delete process.env[name]
 }
 // Imports construct a lazy pool. No database or external model calls are made.
 process.env.MANJU_DATABASE_URL = 'postgresql://localhost:5432/model-runtime-fixture'
-const native = mode === 'server' || mode === 'native-desktop'
+const nativeImage21 = mode === 'native-image-21'
+const nativeDesktop = mode === 'native-desktop' || nativeImage21
+const native = mode === 'server' || nativeDesktop
 const desktop = mode !== 'server'
+const nativeImageId = nativeImage21 ? 'agnes-image-2.1-flash' : 'agnes-image-2.5-flash'
+const nativeImageOrigin = nativeImage21 ? 'https://apihub.agnes-ai.cn' : 'https://apihub.agnes-ai.com'
 if (desktop) Object.assign(process.env, {
   MANJU_DESKTOP_CONTROL: '1',
   MANJU_DESKTOP_SETTINGS_DIR: tmpdir(),
   MANJU_HOST: '127.0.0.1',
 })
 Object.assign(process.env, {
-  MANJU_TEXT_BASE_URL: mode === 'native-desktop' ? 'https://api.deepseek.com' : 'http://127.0.0.1:9021/text/v1',
+  MANJU_TEXT_BASE_URL: nativeDesktop ? 'https://api.deepseek.com' : 'http://127.0.0.1:9021/text/v1',
   MANJU_TEXT_KEY: mode === 'disabled' ? '' : 'fixture-text',
-  MANJU_TEXT_MODEL: mode === 'native-desktop' ? 'deepseek-flash' : 'fixture-chat',
-  MANJU_IMAGE_BASE_URL: mode === 'native-desktop' ? 'https://apihub.agnes-ai.com' : 'http://127.0.0.1:9022/image/v1',
+  MANJU_TEXT_MODEL: nativeDesktop ? 'deepseek-flash' : 'fixture-chat',
+  MANJU_IMAGE_BASE_URL: nativeDesktop ? nativeImageOrigin : 'http://127.0.0.1:9022/image/v1',
   MANJU_IMAGE_KEY: mode === 'disabled' ? '' : 'fixture-image',
-  MANJU_IMAGE_MODEL: mode === 'native-desktop' ? 'agnes-image-2.5-flash' : 'fixture-image',
-  MANJU_VIDEO_BASE_URL: mode === 'native-desktop' ? 'https://apihub.agnes-ai.com/v1' : 'http://127.0.0.1:9023/video/v1',
+  MANJU_IMAGE_MODEL: nativeDesktop ? nativeImageId : 'fixture-image',
+  MANJU_VIDEO_BASE_URL: nativeDesktop ? 'https://apihub.agnes-ai.com/v1' : 'http://127.0.0.1:9023/video/v1',
   MANJU_VIDEO_KEY: mode === 'disabled' ? '' : 'fixture-video',
-  MANJU_VIDEO_MODEL: mode === 'native-desktop' ? 'agnes-video-2.5-flash' : 'fixture-video',
+  MANJU_VIDEO_MODEL: nativeDesktop ? 'agnes-video-2.5-flash' : 'fixture-video',
   MANJU_AGNES_IMAGE_UNITS: '3',
   MANJU_AGNES_VIDEO_FLASH_UNITS_PER_SECOND: '2',
 })
@@ -44,16 +49,16 @@ if (mode === 'server' || mode === 'disabled') Object.assign(process.env, {
   MANJU_AGNES_API_KEY: 'fixture-legacy-media',
 })
 
-const { expandWithDeepSeek, textModelActive } = await import('../server/text-model.ts')
-const { AgnesOutputError, imageModelConfig, videoModelConfigs, isAgnesSubmissionRefused } = await import('../server/agnes.ts')
-const { generateAgnesAssetImage } = await import('../server/agnes-image-provider.ts')
+const { expandWithTextModel, TextModelError, textModelActive } = await import('../server/text-model.ts')
+const { agnesImageCatalog, AgnesOutputError, imageModelConfig, videoModelConfigs, isAgnesSubmissionRefused } = await import('../server/agnes.ts')
+const { generateAgnesAssetImage, generateAgnesImage } = await import('../server/agnes-image-provider.ts')
 const { imageModelOptions } = await import('../server/image-provider.ts')
 const { agnesVideoModelOptions, downloadAgnesVideo, readAgnesVideoStatus, submitAgnesVideo } = await import('../server/agnes-video-provider.ts')
 if (mode === 'disabled') {
   assert.equal(textModelActive, false, 'Cleared slots must suppress the old shared key')
   assert.equal(imageModelConfig, undefined)
   assert.deepEqual(videoModelConfigs, [])
-  assert.equal(await expandWithDeepSeek('idea', '本地草稿'), null)
+  await assert.rejects(expandWithTextModel('idea', '本地草稿'), TextModelError)
   process.exit(0)
 }
 
@@ -77,10 +82,13 @@ expected.push({
   body: body => assert.equal(body.model, native ? 'deepseek-flash' : 'fixture-chat'),
   response: { choices: [{ finish_reason: 'stop', message: { content: '第1场：场景' } }] },
 })
-assert.equal(await expandWithDeepSeek('idea', '一段脚本'), '第1场：场景')
+assert.deepEqual(await expandWithTextModel('idea', '一段脚本'), {
+  text: '第1场：场景', generation: { source: 'provider', model: native ? 'deepseek-flash' : 'fixture-chat' },
+})
 const [video] = videoModelConfigs
 assert.equal(videoModelConfigs.length, 1)
-assert.equal(imageModelConfig.modelId, native ? 'agnes-image-2.5-flash' : 'fixture-image')
+assert.deepEqual(agnesImageCatalog.map(({ id }) => id), ['agnes-image-2.5-flash', 'agnes-image-2.1-flash'])
+assert.equal(imageModelConfig.modelId, native ? nativeImageId : 'fixture-image')
 assert.equal(video.modelId, native ? 'agnes-video-2.5-flash' : 'fixture-video')
 assert.equal(imageModelConfig.units, native ? 3 : 1)
 assert.equal(video.units, native ? 2 : 1)
@@ -89,21 +97,52 @@ if (!native) {
   assert.equal(imageModelConfig.providerId, `desktop-image-${hash}`)
   assert.notEqual(video.providerId, imageModelConfig.providerId)
 }
-assert(imageModelOptions({ aspect: '16:9', references: [] }).some(option => option.modelId === imageModelConfig.modelId))
+const imageOption = imageModelOptions({ aspect: '16:9', references: [] }).find(({ modelId }) => modelId === imageModelConfig.modelId)
+assert.equal(imageOption?.modelName, native ? `Agnes Image ${nativeImage21 ? '2.1' : '2.5'} Flash · 1K` : 'fixture-image')
 
 const signal = AbortSignal.timeout(5000)
 const imageInput = { modelId: imageModelConfig.modelId, prompt: '做一张参考图', aspect: '1:1' }
-const imageUrl = native ? 'https://apihub.agnes-ai.com/v1/images/generations' : 'http://127.0.0.1:9022/image/v1/images/generations'
+const imageUrl = native ? `${nativeImageOrigin}/v1/images/generations` : 'http://127.0.0.1:9022/image/v1/images/generations'
 const imageKey = mode === 'server' ? 'fixture-legacy-media' : 'fixture-image'
 expected.push({
   url: imageUrl, key: imageKey,
   body: body => {
     assert.equal(body.model, imageInput.modelId)
     assert.equal(body.size, native ? '1K' : '1024x1024')
+    if (native) {
+      assert.equal(body.ratio, '1:1')
+      assert.equal(body.return_base64, true)
+      assert.equal(body.extra_body, undefined)
+    }
   },
   response: { data: [{ b64_json: png.toString('base64') }] },
 })
 assert.deepEqual((await generateAgnesAssetImage(imageInput, signal)).bytes, png)
+if (nativeImage21) {
+  const sha256 = createHash('sha256').update(png).digest('hex')
+  const reference = { mediaId: 'reference', size: png.byteLength, sha256, mime: 'image/png' }
+  const manifest = {
+    schemaVersion: 1, shot: { id: 'shot', title: '第一镜', description: '主角进入车站' },
+    source: { text: '' }, assets: [], referenceMedia: [reference],
+    generation: { kind: 'image', parameters: { aspect: '9:16' }, scope: { mode: 'full_shot', shotId: 'shot' } },
+  }
+  expected.push({
+    url: imageUrl, key: imageKey,
+    body: body => {
+      assert.equal(body.model, 'agnes-image-2.1-flash')
+      assert.equal(body.size, '1K')
+      assert.equal(body.ratio, '9:16')
+      assert.equal(body.return_base64, undefined)
+      assert.deepEqual(body.extra_body, {
+        image: [`data:image/png;base64,${png.toString('base64')}`], response_format: 'b64_json',
+      })
+    },
+    response: { data: [{ b64_json: png.toString('base64') }] },
+  })
+  const references = [{ ...reference, bytes: png, uses: [{ assetType: 'character', assetName: '主角', view: 'front' }] }]
+  const { bytes } = await generateAgnesImage({ requestId: 'keyframe', modelId: imageInput.modelId, manifest, references }, signal)
+  assert.deepEqual(bytes, png)
+}
 if (!native) {
   expected.push({
     url: imageUrl, key: imageKey, response: { data: [{ url: 'https://outside.invalid/output.png' }] },

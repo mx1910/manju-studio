@@ -40,6 +40,7 @@ import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
 import {
   ensureShortFilmBriefConfirmed, readShortFilmBrief, saveShortFilmSeed, shortFilmBriefInput, shortFilmSceneBindings, shortFilmSeed,
 } from './short-film.ts'
+import { proposeShortFilm, readShortFilmProposal } from './short-film-proposal.ts'
 import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
 
 const columns = 'id, title, revision, created_at, updated_at, archived_at'
@@ -104,6 +105,7 @@ const assetInput = assetVersionInput.extend({
 
 async function project(client: PoolClient, row: ProjectRow, state?: ProjectState): Promise<Project> {
   const record = state ?? await readProjectState(client, row.id)
+  const proposal = record.shortFilm ? await readShortFilmProposal(client, row.id) : undefined
   const starter = await readProjectStarter(client, row.id)
   const { rows: [series] } = await client.query<{ is_series: boolean; series_id: string | null; ordinal: number | null }>(`
     SELECT EXISTS(SELECT 1 FROM manju_domain.drama_series WHERE series_id = $1) AS is_series, episode.series_id, episode.ordinal
@@ -112,6 +114,7 @@ async function project(client: PoolClient, row: ProjectRow, state?: ProjectState
   return {
     ...projectSummary({ ...row, is_short_film: Boolean(record.shortFilm), is_series: series.is_series, starter_mode: starter?.mode }),
     ...record,
+    ...(record.shortFilm && proposal ? { shortFilm: { ...record.shortFilm, proposal } } : {}),
     ...(starter?.shot_id ? { starterShotId: starter.shot_id } : {}),
     ...(series.series_id && series.ordinal ? { seriesEpisode: { seriesId: series.series_id, ordinal: series.ordinal } } : {}),
   }
@@ -379,7 +382,7 @@ projectRouter.get('/:id', async (req, res) => {
 projectRouter.patch('/:id/short-film', async (req, res) => {
   const id = uuid.safeParse(req.params.id)
   if (!id.success) throw new HttpError(404, '找不到这个项目。')
-  const { revision, title, synopsis, durationSeconds, aspect, visualStyle, confirm } = shortFilmBriefInput.parse(req.body)
+  const { revision, title, synopsis, durationSeconds, aspect, visualStyle, shotMode, confirm } = shortFilmBriefInput.parse(req.body)
   const { id: accountId } = res.locals.user as User
   const result = await transaction(async (client) => {
     const { rows: [row] } = await client.query<ProjectRow>(
@@ -392,19 +395,27 @@ projectRouter.patch('/:id/short-film', async (req, res) => {
     if (row.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
     const brief = await readShortFilmBrief(client, id.data)
     if (!brief) throw new HttpError(404, '这个项目没有短片需求。')
+    const selectedMode = shotMode ?? brief.shotMode ?? 'auto'
+    const changedMode = selectedMode !== (brief.shotMode ?? 'auto')
     const changed = synopsis !== brief.synopsis || durationSeconds !== brief.durationSeconds
-      || aspect !== brief.aspect || visualStyle !== brief.visualStyle
+      || aspect !== brief.aspect || visualStyle !== brief.visualStyle || changedMode
     const confirmed = Boolean(confirm || (brief.confirmedAt && !changed))
     if (!changed && title === row.title && confirmed === Boolean(brief.confirmedAt)) return project(client, row)
     if (row.revision !== revision) throw new HttpError(409, '需求已在别处更新，请刷新项目再重试。')
+    if (changedMode || (selectedMode === 'scene' && durationSeconds !== brief.durationSeconds)) {
+      const state = await readProjectState(client, id.data)
+      if (state.shots.some(shot => shot.origin !== 'manual' && shot.scriptVersionId === state.approvedScriptId)) {
+        throw new HttpError(409, '正式剧本已生成分镜。请先批准新的剧本版本，再调整拆分方式或每场一镜的时长。')
+      }
+    }
 
     await client.query(`
       UPDATE manju_domain.short_film_briefs
-      SET synopsis = $2, duration_seconds = $3, aspect = $4, visual_style = $5,
+      SET synopsis = $2, duration_seconds = $3, aspect = $4, visual_style = $5, shot_mode = $8,
           confirmed_at = CASE WHEN NOT $6 THEN NULL WHEN $7 THEN clock_timestamp()
                          ELSE COALESCE(confirmed_at, clock_timestamp()) END
       WHERE project_id = $1
-    `, [id.data, synopsis, durationSeconds, aspect, visualStyle, confirmed, changed])
+    `, [id.data, synopsis, durationSeconds, aspect, visualStyle, confirmed, changed, selectedMode])
     const { rows: [updated] } = await client.query<ProjectRow>(`
       UPDATE public.projects SET title = $2, revision = revision + 1, updated_at = clock_timestamp()
       WHERE id = $1 RETURNING ${columns}
@@ -417,6 +428,19 @@ projectRouter.patch('/:id/short-film', async (req, res) => {
   })
   if (!result) throw new HttpError(404, '找不到这个项目。')
   res.json(result)
+})
+
+projectRouter.post('/:id/short-film/proposal', async (req, res) => {
+  const id = uuid.safeParse(req.params.id)
+  if (!id.success) throw new HttpError(404, '找不到这个项目。')
+  const { revision, requestId, instruction } = z.strictObject({
+    revision: z.number().int().min(0).max(2147483647),
+    requestId: uuid,
+    instruction: requiredText(600).transform(value => value.trim()).optional(),
+  }).parse(req.body)
+  const { id: accountId } = res.locals.user as User
+  await proposeShortFilm(id.data, accountId, revision, requestId, instruction)
+  res.json(await readOwnedProject(id.data, accountId))
 })
 
 projectRouter.post('/:id/short-film/assets', async (req, res) => {
@@ -435,6 +459,16 @@ projectRouter.post('/:id/short-film/assets', async (req, res) => {
     if (requirements?.scriptVersionId !== versionId) throw new HttpError(409, '资产需求已变化，请刷新后重试。')
     const sceneTitles = new Map(version.scenes.map(scene => [scene.id, scene.title]))
     let assetCount = 0
+    const referenceId = brief.referenceMediaId
+    if (referenceId && !record.assets.some(asset => !asset.archivedAt && asset.type === 'style'
+      && asset.versions.some(version => version.mediaIds?.includes(referenceId)))) {
+      const reference = newAssetVersion(record, 'style', {
+        description: `使用这张图片参考色彩、光线和视觉氛围。画风：${brief.visualStyle}`,
+        mediaIds: [referenceId],
+      })
+      record.assets.push({ id: randomUUID(), type: 'style', name: '创作参考图', versions: [reference], approvedVersionId: null })
+      assetCount++
+    }
     for (const { type, name, sceneIds, existingAssetId } of requirements.items) {
       if (existingAssetId) continue
       if (!assetName.safeParse(name).success) throw new HttpError(422, '请将剧本中的角色或场景名称缩短到 120 字以内。')
@@ -545,13 +579,35 @@ projectRouter.post('/:id/media', async (req, res, next) => {
   }
   next()
 }, raw({ type: 'application/octet-stream', limit: MAX_MEDIA_SIZE }), async (req, res) => {
-  const name = requiredText(255).parse(req.query.filename)
+  const { filename: name, purpose } = z.object({
+    filename: requiredText(255), purpose: z.literal('short-film-reference').optional(),
+  }).parse(req.query)
   const filename = name.split(/[\\/]/u).at(-1)?.trim()
   if (!filename) throw new HttpError(400, '参考图片文件名无效。')
   const image = prepareImage(filename, req.body)
   const user = res.locals.user as User
   res.status(201).json(await changeProject(req.params.id, user.id, async (record, client) => {
+    if (purpose) ensureShortFilmReferenceEditable(record)
     await saveImage(client, req.params.id, record.media, image)
+    if (purpose) await client.query(
+      'UPDATE manju_domain.short_film_briefs SET reference_media_id = $2 WHERE project_id = $1',
+      [req.params.id, image.metadata.id],
+    )
+    return true
+  }))
+})
+
+function ensureShortFilmReferenceEditable(record: ProjectState) {
+  if (!record.shortFilm) throw new HttpError(404, '这个项目没有短片需求。')
+  if (record.shortFilm.confirmedAt) throw new HttpError(409, '短片需求已确认。可以在资产库管理后续参考图。')
+}
+
+projectRouter.delete('/:id/short-film/reference', async (req, res) => {
+  const user = res.locals.user as User
+  res.json(await changeProject(req.params.id, user.id, async (record, client) => {
+    ensureShortFilmReferenceEditable(record)
+    if (!record.shortFilm?.referenceMediaId) return false
+    await client.query('UPDATE manju_domain.short_film_briefs SET reference_media_id = NULL WHERE project_id = $1', [req.params.id])
     return true
   }))
 })
@@ -713,7 +769,10 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     const covered = new Set(current.map(sourceKey))
     const brief = record.shortFilm?.confirmedAt ? record.shortFilm : undefined
     const guidedOutline = record.shortFilm && record.source?.mode === 'outline'
-    const options = guidedOutline && version.kind === 'template' ? { mode: 'short-film' as const }
+    const sceneBrief = record.shortFilm?.shotMode === 'scene' ? record.shortFilm : undefined
+    const options = sceneBrief
+      ? { mode: 'short-film' as const, targetSeconds: sceneBrief.durationSeconds, oneShotPerScene: true }
+      : guidedOutline && version.kind === 'template' ? { mode: 'short-film' as const }
       : guidedOutline && version.generation && brief ? { mode: 'short-film' as const, targetSeconds: brief.durationSeconds }
         : undefined
     const pending = planScriptShots(version, options)
@@ -939,6 +998,10 @@ projectRouter.post('/:id/assets/:assetId/approve', async (req, res) => {
     const approvedAt = new Date().toISOString()
     if (!version.approved) version.approvedAt ??= approvedAt
     asset.approvedVersionId = version.id
+    if (!record.defaultStyle && asset.type === 'style' && record.shortFilm?.referenceMediaId
+      && version.mediaIds?.includes(record.shortFilm.referenceMediaId)) {
+      record.defaultStyle = { assetId: asset.id, versionId: version.id }
+    }
     return true
   }))
 })

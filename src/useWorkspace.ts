@@ -8,7 +8,9 @@ export type WorkspacePage = 'home' | WorkspaceSection | 'previsualization'
 export type SeriesPage = 'series-outline' | 'series-assets' | 'series-episodes'
 export type ProjectPage = 'short-film' | 'agent' | 'media-generation' | 'overview' | 'script' | 'assets' | 'director' | 'tasks' | 'episode-export'
 export type StudioPage = WorkspacePage | ProjectPage | SeriesPage | 'model-settings'
-export type HomePromptDraft = { mode: 'short-film' | 'agent' | 'image' | 'video'; text: string; filmSource: ShortFilmSeed['sourceMode'] }
+export type HomePromptDraft = {
+  mode: 'short-film' | 'agent' | 'image' | 'video'; text: string; filmSource: ShortFilmSeed['sourceMode']; reference?: File
+}
 export type CreativeStarter = 'idea' | 'short-film' | 'blank'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
@@ -35,6 +37,7 @@ export function useWorkspace() {
   const homeDraft = shallowRef<HomePromptDraft>({ mode: 'agent', text: '', filmSource: 'idea' })
   let pendingStarter: { mode: HomePromptDraft['mode']; prompt: string; requestId: string } | undefined
   let pendingRewrite: { projectId: string; versionId: string; requestId: string } | undefined
+  let pendingProposal: { projectId: string; revision: number; instruction: string; requestId: string } | undefined
 
   function reset() {
     user.value = null
@@ -50,6 +53,7 @@ export function useWorkspace() {
     homeDraft.value = { mode: 'agent', text: '', filmSource: 'idea' }
     pendingStarter = undefined
     pendingRewrite = undefined
+    pendingProposal = undefined
   }
 
   async function run(action: () => Promise<void>, signIn = false) {
@@ -308,14 +312,57 @@ export function useWorkspace() {
     }
     pendingStarter = undefined
     remember(created)
-    homeDraft.value = { ...draft, text: '' }
+    homeDraft.value = { ...draft, text: '', reference: draft.mode === 'short-film' ? undefined : draft.reference }
     page.value = projectLanding(created)
+    if (created.shortFilm && draft.reference) created = await saveFilmReference(created, draft.reference)
+    if (created.shortFilm?.sourceMode === 'idea' && activeTextModel.value) await requestFilmProposal(created)
     if (created.mode === 'agent') await generateAgentDraft(created)
     if (draft.mode === 'image' || draft.mode === 'video') {
       const shot = created.shots.find(shot => shot.id === created.starterShotId && !shot.archivedAt)
       if (shot && !created.manifests.some(manifest => manifest.shot.id === shot.id && manifest.generation?.kind === draft.mode)) {
         remember(await api<Project>(`/projects/${created.id}/shots/${shot.id}/manifests`, json('POST', { kind: draft.mode })))
       }
+    }
+  })
+
+  async function saveFilmReference(current: Project, file: File) {
+    const updated = await api<Project>(`/projects/${current.id}/media?purpose=short-film-reference&filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    })
+    remember(updated)
+    notice.value = '参考图已保存。'
+    return updated
+  }
+
+  const uploadFilmReference = (file: File) => run(async () => {
+    if (project.value?.shortFilm) await saveFilmReference(project.value, file)
+  })
+
+  async function requestFilmProposal(current: Project, instruction = '') {
+    const projectPath = `/projects/${current.id}`
+    const previous = pendingProposal
+    const submission = previous?.projectId === current.id && previous.instruction === instruction && previous.revision === current.revision
+      ? previous : { projectId: current.id, revision: current.revision, instruction, requestId: crypto.randomUUID() }
+    pendingProposal = submission
+    try {
+      const updated = await api<Project>(`${projectPath}/short-film/proposal`, json('POST', {
+        revision: current.revision, requestId: submission.requestId, ...(instruction ? { instruction } : {}),
+      }))
+      remember(updated)
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        const updated = await api<Project>(projectPath).catch(() => null)
+        if (updated) remember(updated)
+      }
+      throw cause
+    }
+    pendingProposal = undefined
+    notice.value = '已用文本模型整理需求，可以修改或确认。'
+  }
+
+  const proposeFilm = (instruction?: string) => run(async () => {
+    if (project.value?.shortFilm && !project.value.archivedAt && activeTextModel.value) {
+      await requestFilmProposal(project.value, instruction)
     }
   })
 
@@ -412,5 +459,6 @@ export function useWorkspace() {
 
   return { user, projects, archivedProjects, project, page, activeTextModel, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
     openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, rewriteWithModel, mutate, navigate,
+    proposeFilm, uploadFilmReference,
     series, seriesItems, archivedSeries, loadSeries, openSeries, createSeries, saveSeries, archiveSeries, openSeriesEpisode, openEpisodeDirector, importSeriesAssets }
 }

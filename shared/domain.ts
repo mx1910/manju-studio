@@ -82,10 +82,13 @@ export interface ShortFilmBrief extends ShortFilmSeed {
   durationSeconds: number
   aspect: Shot['aspect']
   visualStyle: string
+  shotMode?: 'auto' | 'scene'
+  referenceMediaId?: string
   confirmedAt?: string
+  proposal?: ScriptTextGeneration
 }
 
-export interface ShortFilmBriefInput extends Pick<ShortFilmBrief, 'synopsis' | 'durationSeconds' | 'aspect' | 'visualStyle'> {
+export interface ShortFilmBriefInput extends Pick<ShortFilmBrief, 'synopsis' | 'durationSeconds' | 'aspect' | 'visualStyle' | 'shotMode'> {
   revision: number
   title: string
   confirm?: boolean

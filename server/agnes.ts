@@ -7,7 +7,10 @@ import { readRuntimeModelSlot } from './runtime-model-slots.ts'
 import { readServerSecret } from './secrets.ts'
 
 export const agnesProviderId = 'agnes'
-export const agnesImageModelId = 'agnes-image-2.5-flash'
+export const agnesImageCatalog = [
+  { id: 'agnes-image-2.5-flash', label: 'Agnes Image 2.5 Flash' },
+  { id: 'agnes-image-2.1-flash', label: 'Agnes Image 2.1 Flash' },
+] as const
 export const agnesVideoModelId = 'agnes-video-2.5'
 export const agnesVideoFlashModelId = 'agnes-video-2.5-flash'
 export const agnesVideoPollWindowMs = 30 * 60_000
@@ -61,17 +64,17 @@ export const agnesConfig = readConfig()
 
 type NativeModelRate = readonly [modelId: string, units: number | undefined, setting: string]
 
-function configuredMediaModel(kind: 'IMAGE' | 'VIDEO', legacy: readonly NativeModelRate[]): MediaModelConfig[] {
+function configuredMediaModel(kind: 'IMAGE' | 'VIDEO', nativeModels: readonly NativeModelRate[]): MediaModelConfig[] {
   const selected = readRuntimeModelSlot(kind)
   if (selected === null) return []
   if (!selected) {
     const key = agnesConfig?.apiKey
-    return key ? legacy.flatMap(([modelId, units]) => units === undefined ? [] : [{
+    return key ? nativeModels.flatMap(([modelId, units]) => units === undefined ? [] : [{
       providerId: agnesProviderId, modelId, apiKey: key, baseUrl: agnesBaseUrl, units, protocol: 'agnes',
     }]) : []
   }
   const official = isOfficialAgnesBaseUrl(selected.baseUrl)
-  const supported = legacy.find(([modelId]) => modelId === selected.modelId)
+  const supported = nativeModels.find(([modelId]) => modelId === selected.modelId)
   if (official && !supported) return []
   const protocol = official ? 'agnes' : 'compatible'
   const baseUrl = selected.baseUrl
@@ -84,7 +87,9 @@ function configuredMediaModel(kind: 'IMAGE' | 'VIDEO', legacy: readonly NativeMo
 }
 
 export const [imageModelConfig] = configuredMediaModel('IMAGE', [
-  [agnesImageModelId, agnesConfig?.imageUnits, 'MANJU_AGNES_IMAGE_UNITS'],
+  [agnesImageCatalog[0].id, agnesConfig?.imageUnits, 'MANJU_AGNES_IMAGE_UNITS'],
+  // Keep the legacy model for deployments that have no explicit image slot.
+  [agnesImageCatalog[1].id, undefined, 'MANJU_AGNES_IMAGE_UNITS'],
 ])
 export const videoModelConfigs = configuredMediaModel('VIDEO', [
   [agnesVideoFlashModelId, agnesConfig?.videoFlashUnitsPerSecond, 'MANJU_AGNES_VIDEO_FLASH_UNITS_PER_SECOND'],

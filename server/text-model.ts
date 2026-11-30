@@ -28,18 +28,17 @@ const completion = z.object({
 })
 
 type TextModelDraft = { text: string; generation: ScriptTextGeneration }
+type TextModelMessage = { role: 'system' | 'user'; content: string }
 
 function rejectedDraft(status: number): TextModelError {
   if (status === 401 || status === 403) return new TextModelError(502, '文本服务拒绝了 API Key 或模型权限。请检查模型设置后继续。')
   if (status === 402) return new TextModelError(502, '文本服务返回余额不足。请检查供应商账户后继续。')
   if (status === 404 || status === 405) return new TextModelError(502, '文本服务没有找到接口或所选模型。请检查 URL 和模型名。')
   if (status === 429) return new TextModelError(503, '文本服务限流或额度不足。请检查供应商用量后继续。')
-  return new TextModelError(502, `文本服务未能生成剧本（HTTP ${status}）。请检查模型配置或稍后继续。`)
+  return new TextModelError(502, `文本服务未能生成内容（HTTP ${status}）。请检查模型配置或稍后继续。`)
 }
 
-export async function expandWithTextModel(
-  mode: 'idea' | 'outline', text: string, durationSeconds: number = outlineDuration.default,
-): Promise<TextModelDraft> {
+export async function requestTextCompletion(messages: TextModelMessage[]): Promise<TextModelDraft> {
   if (!textConfig) throw new TextModelError(503, '此任务需要文本模型。请保存模型设置并重新打开片场，然后继续生成。')
   const origin = new URL(textConfig.baseUrl).origin
   const nativeDeepSeek = origin === 'https://api.deepseek.com'
@@ -58,10 +57,7 @@ export async function expandWithTextModel(
         stream: false,
         ...(nativeDeepSeek ? { thinking: { type: 'disabled' } } : {}),
         ...(modernOpenAiBudget ? { max_completion_tokens: 4096 } : { max_tokens: 3000 }),
-        messages: [
-          { role: 'system', content: `你是中文漫剧编剧。输出约 ${durationSeconds} 秒可拍摄的剧本草稿，有开端、转折和结局。仅输出剧本纯文本。每场以独占一行的“第N场：地点”开头，其中 N 为阿拉伯数字。动作独占一行，角色对白用“角色名：对白”。保留输入已有的对白、人物关系和结局。` },
-          { role: 'user', content: `${mode === 'idea' ? '创意' : '大纲'}\n${text}` },
-        ],
+        messages,
       }),
     })
     if (!response.ok) {
@@ -94,6 +90,13 @@ export async function expandWithTextModel(
     if (cause instanceof HttpError) throw cause
     if (signal.aborted) throw new TextModelError(504, '文本服务返回超时。原始内容已保留，请核对供应商记录后继续。')
     if (cause instanceof TypeError) throw new TextModelError(502, '无法连接文本服务，请检查 URL 和网络后继续。')
-    throw new TextModelError(502, '文本模型没有返回完整剧本。请检查所选模型或稍后继续。')
+    throw new TextModelError(502, '文本模型没有返回完整内容。请检查所选模型或稍后继续。')
   }
+}
+
+export function expandWithTextModel(mode: 'idea' | 'outline', text: string, durationSeconds: number = outlineDuration.default) {
+  return requestTextCompletion([
+    { role: 'system', content: `你是中文漫剧编剧。输出约 ${durationSeconds} 秒可拍摄的剧本草稿，有开端、转折和结局。仅输出剧本纯文本。每场以独占一行的“第N场：地点”开头，其中 N 为阿拉伯数字。动作独占一行，角色对白用“角色名：对白”。保留输入已有的对白、人物关系和结局。` },
+    { role: 'user', content: `${mode === 'idea' ? '创意' : '大纲'}\n${text}` },
+  ])
 }

@@ -31,6 +31,7 @@ import type {
 
 const { user, projects, archivedProjects, project, page, activeTextModel, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
   openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, rewriteWithModel, mutate, navigate,
+  proposeFilm, uploadFilmReference,
   series, seriesItems, archivedSeries, loadSeries, openSeries, createSeries, saveSeries, archiveSeries, openSeriesEpisode, openEpisodeDirector, importSeriesAssets } = useWorkspace()
 const sections = [
   { id: 'short-film', label: '剧情短片', description: '从创作需求开始，按步骤完成一集短片。', icon: Clapperboard },
@@ -268,6 +269,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <ShortFilmStudio v-if="page === 'short-film' && project.shortFilm" :key="project.id" :project="project" :busy="busy"
           :text-model="activeTextModel" :model-settings="desktopModelSettings" @settings="navigateTo('model-settings')"
           @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="openGuidedDirector"
+          @propose="proposeFilm" @upload-reference="uploadFilmReference"
+          @remove-reference="mutate('/short-film/reference', { method: 'DELETE' }, '已从需求卡移除参考图。')"
           @approve="approveScript" @revise="addScriptVersion" @rewrite="rewriteWithModel" @navigate="navigateTo" />
         <AgentStudio v-if="page === 'agent'" :key="project.id" :project="project" :busy="busy"
           :text-model="activeTextModel" :model-settings="desktopModelSettings" @settings="navigateTo('model-settings')"
