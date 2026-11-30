@@ -23,6 +23,7 @@ interface VersionRow {
   kind: ScriptVersion['kind']
   body: string
   created_at: Date
+  generation: ScriptVersion['generation'] | null
 }
 
 interface SceneRow {
@@ -122,10 +123,15 @@ export async function readProjectState(client: PoolClient, projectId: string): P
     LIMIT 1`, params)
 
   const { rows: versionRows } = await client.query<VersionRow>(`
-    SELECT id, script_id, base_version_id, kind, body, created_at
-    FROM manju_domain.script_versions
-    WHERE project_id = $1 AND episode_id = $1
-    ORDER BY ordinal, created_at, id`, params)
+    SELECT v.id, v.script_id, v.base_version_id, v.kind, v.body, v.created_at,
+           CASE WHEN g.model_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+             'source', 'provider', 'model', g.model_id, 'totalTokens', g.total_tokens
+           )) END AS generation
+    FROM manju_domain.script_versions v
+    LEFT JOIN manju_domain.script_text_generation g
+      ON (g.project_id, g.episode_id, g.version_id) = (v.project_id, v.episode_id, v.id)
+    WHERE v.project_id = $1 AND v.episode_id = $1
+    ORDER BY v.ordinal, v.created_at, v.id`, params)
   const { rows: sceneRows } = await client.query<SceneRow>(`
     SELECT id, script_version_id, title, location, characters, source_start, source_end
     FROM manju_domain.scenes
@@ -285,6 +291,7 @@ export async function readProjectState(client: PoolClient, projectId: string): P
       ...(row.base_version_id !== null ? { baseVersionId: row.base_version_id } : {}),
       kind: row.kind,
       text: row.body,
+      ...(row.generation ? { generation: row.generation } : {}),
       ...(suggestionsByVersion.has(row.id) ? { suggestions: suggestionsByVersion.get(row.id) } : {}),
       scenes: (scenesByVersion.get(row.id) ?? []).map((scene): ScriptScene => {
         const segments = analysisByScene.get(`${row.id}/${scene.id}`)

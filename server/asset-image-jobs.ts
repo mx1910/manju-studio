@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type { AssetImageJob, AssetImageJobsView, AssetImageQuote, AssetType, User } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
-import { imageModelConfig } from './agnes.ts'
+import { agnesProviderId, imageModelConfig } from './agnes.ts'
 import { recordProjectEvent } from './audit.ts'
 import { canonicalJson } from './canonical-json.ts'
 import { transaction } from './db.ts'
@@ -74,7 +74,8 @@ const profileLabels: Record<string, string> = {
 export function hashAssetImagePlan(
   projectId: string, assetId: string, versionId: string, snapshot: AssetImageSnapshot, reservedUnits: number,
 ): string {
-  const provider = imageModelConfig?.protocol === 'compatible' ? { providerId: imageModelConfig.providerId } : {}
+  const provider = imageModelConfig && imageModelConfig.providerId !== agnesProviderId
+    ? { providerId: imageModelConfig.providerId } : {}
   return createHash('sha256').update(canonicalJson({ projectId, assetId, versionId, snapshot, reservedUnits, ...provider })).digest('hex')
 }
 

@@ -174,9 +174,16 @@ function planSceneShots(plan: ScenePlan, text: string, seconds: number, count: n
   ))
 }
 
-function planShortFilmShots(plans: ScenePlan[], text: string): ShotPlan[] {
+function planShortFilmShots(plans: ScenePlan[], text: string, targetSeconds?: number): ShotPlan[] {
   const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
-  const allocations = plans.map((plan) => {
+  if (targetSeconds !== undefined && plans.length * minSeconds > targetSeconds) {
+    throw new HttpError(422, '场次数超过本集时长能容纳的范围，请合并部分场次或延长目标时长。')
+  }
+  const allocations = plans.map((plan, index) => {
+    if (targetSeconds !== undefined) {
+      const seconds = Math.floor(targetSeconds / plans.length) + (index < targetSeconds % plans.length ? 1 : 0)
+      return { plan, seconds, count: Math.ceil(seconds / maxSeconds) }
+    }
     const { shots, times } = plan
     if (shots.length || times.length !== 1 || times[0] < minSeconds) {
       throw new HttpError(422, '短片的每个场次都需要有效的预计时长。')
@@ -211,9 +218,9 @@ function planShortFilmShots(plans: ScenePlan[], text: string): ShotPlan[] {
   return allocations.flatMap(({ plan, seconds, count }) => planSceneShots(plan, text, seconds, count))
 }
 
-export function planScriptShots(version: ScriptVersion, options?: { mode: 'short-film' }): ShotPlan[] {
+export function planScriptShots(version: ScriptVersion, options?: { mode: 'short-film'; targetSeconds?: number }): ShotPlan[] {
   const { plans, markersValid } = planAnnotatedScenes(version)
-  if (options?.mode === 'short-film') return planShortFilmShots(plans, version.text)
+  if (options?.mode === 'short-film') return planShortFilmShots(plans, version.text, options.targetSeconds)
   const fallback = Math.max(1, Math.round(60 / plans.length))
   return plans.flatMap((plan) => {
     const { scene, shots, times } = plan

@@ -2,11 +2,10 @@
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { Check, Clapperboard, Download, FileText, GitBranch, ListChecks, LockKeyhole, Pencil, Sparkles, Upload } from '@lucide/vue'
 import ScriptReviewPanel from './ScriptReviewPanel.vue'
-import type { TextProvider } from '../useWorkspace'
 import { outlineDuration } from '../../shared/domain'
 import type { AddScriptInput, Project, ScriptKind, ScriptMode, ScriptSegment } from '../../shared/domain'
 
-const props = defineProps<{ project: Project; busy: boolean; textProvider: TextProvider }>()
+const props = defineProps<{ project: Project; busy: boolean; textModel?: string }>()
 const emit = defineEmits<{
   addScript: [input: AddScriptInput]
   resumeScript: [mode: Exclude<ScriptMode, 'import'>]
@@ -37,7 +36,6 @@ const segmentLabels: Record<ScriptSegment['kind'], string> = {
 }
 
 const mode = shallowRef<ScriptMode>('idea')
-const canUseTextModel = computed(() => mode.value !== 'import' && props.textProvider === 'deepseek')
 const inputs = reactive<Record<ScriptMode, string>>({ idea: '', outline: '', import: '' })
 const durationSeconds = shallowRef<number | ''>(outlineDuration.default)
 const text = computed({
@@ -80,16 +78,13 @@ watch(() => latest.value?.id, (id) => {
   editingId.value = ''
 })
 
-function submitSource(event: SubmitEvent) {
+function submitSource() {
   if (props.busy || !text.value.trim()) return
   const input: AddScriptInput = { mode: mode.value, text: text.value }
   if (input.mode === 'outline') {
     const duration = durationSeconds.value
     if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < outlineDuration.min || duration > outlineDuration.max) return
     input.durationSeconds = duration
-  }
-  if (canUseTextModel.value && event.submitter instanceof HTMLButtonElement && event.submitter.value === 'deepseek') {
-    input.textModel = 'deepseek'
   }
   emit('addScript', input)
 }
@@ -145,6 +140,7 @@ function saveEdit() {
       <div class="entry-foot">
         <p class="muted entry-hint">
           <template v-if="mode === 'import'">保留原文，按场次提取分镜依据。</template>
+          <template v-else-if="textModel">使用文本模型 {{ textModel }}，用量由供应商记录。</template>
           <template v-else-if="mode === 'idea'">在本地策划故事、编写剧本并审阅草案，目标时长约 60 秒。</template>
           <template v-else>按目标时长在本地扩写，保留原大纲供核对。</template>
         </p>
@@ -157,13 +153,8 @@ function saveEdit() {
             <FileText v-if="mode === 'import'" :size="17" /><Sparkles v-else :size="17" />
             {{ mode === 'import' ? '解析剧本' : '生成草稿' }}
           </button>
-          <button v-if="canUseTextModel" class="button secondary" type="submit" name="textModel" value="deepseek"
-            aria-describedby="deepseek-draft-note" :disabled="busy || !text.trim()">
-            <Sparkles :size="17" aria-hidden="true" /> 用已配置的文本模型生成
-          </button>
         </div>
       </div>
-      <p v-if="canUseTextModel" id="deepseek-draft-note" class="muted entry-hint">用文本模型生成时会发送本次输入，供应商可能会计费。</p>
     </form>
   </section>
 
@@ -235,6 +226,7 @@ function saveEdit() {
           </div>
         </form>
         <template v-else>
+          <p v-if="selected.generation" class="muted">文本模型 {{ selected.generation.model }}<span v-if="selected.generation.totalTokens !== undefined"> · 服务商报告 {{ selected.generation.totalTokens.toLocaleString() }} tokens</span></p>
           <pre class="script-text">{{ selected.text }}</pre>
           <div class="actions">
             <button class="button secondary" type="button" :disabled="busy" @click="startEdit"><Pencil :size="16" /> 编辑为新版本</button>

@@ -12,14 +12,16 @@ import { draftIdea, ideaPlanSchema, planIdea, reviewIdea } from './idea-roles.ts
 import { readProjectState } from './model/read-project.ts'
 import { writeProjectState } from './model/write-project.ts'
 import { draftOutline, outlinePlanSchema, planOutline, reviewOutline } from './outline-roles.ts'
-import { buildScriptVersion, MAX_SCRIPT_LENGTH } from './script.ts'
+import { buildScriptVersion, MAX_SCRIPT_LENGTH, parseSceneSegments, parseScenes } from './script.ts'
 import { ensureShortFilmBriefConfirmed, readShortFilmBrief } from './short-film.ts'
+import { expandWithTextModel, textModelActive, TextModelError } from './text-model.ts'
 
 type DraftMode = 'idea' | 'outline'
 interface DraftFlow {
   resultTable: 'script_idea_results' | 'script_outline_results'
   auditAction: 'script.idea_draft_created' | 'script.outline_draft_created'
   plan: (text: string, seconds: number) => object
+  readSource: (payload: unknown) => string
   write: (payload: unknown) => string
   review: (text: string, payload: unknown, proposal: string) => object
 }
@@ -28,12 +30,14 @@ const workflows: Record<DraftMode, DraftFlow> = {
   idea: {
     resultTable: 'script_idea_results', auditAction: 'script.idea_draft_created',
     plan: planIdea,
+    readSource: (payload) => ideaPlanSchema.parse(payload).premise,
     write: (payload) => draftIdea(ideaPlanSchema.parse(payload)),
     review: (text, payload, proposal) => reviewIdea(text, ideaPlanSchema.parse(payload), proposal),
   },
   outline: {
     resultTable: 'script_outline_results', auditAction: 'script.outline_draft_created',
     plan: planOutline,
+    readSource: (payload) => outlinePlanSchema.parse(payload).source,
     write: (payload) => draftOutline(outlinePlanSchema.parse(payload)),
     review: (text, payload, proposal) => reviewOutline(text, outlinePlanSchema.parse(payload), proposal),
   },
@@ -41,10 +45,14 @@ const workflows: Record<DraftMode, DraftFlow> = {
 
 const workflowVersion = 1
 const defaultDurationSeconds = outlineDuration.default
-const proposalSchema = z.strictObject({ planId: z.uuid(), text: z.string().min(1).max(MAX_SCRIPT_LENGTH) })
+const proposalSchema = z.strictObject({
+  planId: z.uuid(), text: z.string().min(1).max(MAX_SCRIPT_LENGTH),
+  generation: z.strictObject({ source: z.literal('provider'), model: z.string().min(1).max(128), totalTokens: z.number().int().nonnegative().optional() }).optional(),
+})
 type Proposal = z.infer<typeof proposalSchema>
-type DraftRun = WorkflowRun & { scriptId: string; mode: DraftMode; durationSeconds: number }
-type DraftRequest = { text: string; durationSeconds?: number }
+type WriterSource = 'local' | 'provider'
+type DraftRun = WorkflowRun & { scriptId: string; mode: DraftMode; durationSeconds: number; writerSource: WriterSource }
+type DraftRequest = { text: string; durationSeconds?: number; writerSource?: WriterSource }
 type DraftArtifact =
   | { kind: 'story_plan'; payload: object }
   | { kind: 'script_proposal'; payload: Proposal }
@@ -70,10 +78,12 @@ async function prepareDraft(client: PoolClient, projectId: string, accountId: st
 
   const scriptId = source?.id ?? randomUUID()
   const scope = { projectId, accountId, scriptId, versionId: null, workflowKey, workflowVersion, mode }
-  const { rows: [existing] } = await client.query<{ id: string; duration_seconds: number | null }>(`
-    SELECT run.id, settings.duration_seconds FROM manju_domain.agent_runs run
+  const { rows: [existing] } = await client.query<{ id: string; duration_seconds: number | null; writer_source: WriterSource | null }>(`
+    SELECT run.id, settings.duration_seconds, writer.source AS writer_source FROM manju_domain.agent_runs run
     LEFT JOIN manju_domain.script_outline_settings settings
       ON (settings.project_id, settings.run_id) = (run.project_id, run.id)
+    LEFT JOIN manju_domain.script_draft_writers writer
+      ON (writer.project_id, writer.run_id) = (run.project_id, run.id)
     WHERE run.project_id = $1 AND run.episode_id = $1 AND run.script_id = $2
       AND run.workflow_key = $3 AND run.workflow_version = $4
   `, [projectId, scriptId, workflowKey, workflowVersion])
@@ -85,7 +95,12 @@ async function prepareDraft(client: PoolClient, projectId: string, accountId: st
     if (input?.durationSeconds !== undefined && input.durationSeconds !== durationSeconds) {
       throw new HttpError(409, '当前任务已保存目标时长。请按原设置继续生成。')
     }
-    return { ...scope, runId: existing.id, durationSeconds }
+    // Older workflows already wrote with local templates, including runs that still need review.
+    const writerSource = existing.writer_source ?? 'local'
+    if (input?.writerSource && input.writerSource !== writerSource) {
+      throw new HttpError(409, '当前任务已保存写作方式，请继续原任务。')
+    }
+    return { ...scope, runId: existing.id, durationSeconds, writerSource }
   }
   if (source || !input) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
 
@@ -100,11 +115,15 @@ async function prepareDraft(client: PoolClient, projectId: string, accountId: st
   const writer = randomUUID()
   const reviewer = randomUUID()
   const durationSeconds = input.durationSeconds ?? defaultDurationSeconds
+  const writerSource = input.writerSource ?? (textModelActive ? 'provider' : 'local')
   await client.query(`
     INSERT INTO manju_domain.agent_runs
       (project_id, id, episode_id, script_id, requested_by, workflow_version, idempotency_key, workflow_key)
     VALUES ($1, $2, $1, $3, $4, $5, $2, $6)
   `, [projectId, runId, scriptId, accountId, workflowVersion, workflowKey])
+  await client.query(`
+    INSERT INTO manju_domain.script_draft_writers (project_id, run_id, source) VALUES ($1, $2, $3)
+  `, [projectId, runId, writerSource])
   if (mode === 'outline') {
     await client.query(
       'INSERT INTO manju_domain.script_outline_settings (project_id, run_id, duration_seconds) VALUES ($1, $2, $3)',
@@ -120,11 +139,20 @@ async function prepareDraft(client: PoolClient, projectId: string, accountId: st
     INSERT INTO manju_domain.agent_task_dependencies (project_id, run_id, task_id, upstream_task_id, requires_approval)
     VALUES ($1, $2, $4, $3, false), ($1, $2, $5, $3, false), ($1, $2, $5, $4, false)
   `, [projectId, runId, planner, writer, reviewer])
-  return { ...scope, runId, durationSeconds }
+  return { ...scope, runId, durationSeconds, writerSource }
 }
 
 export async function prepareIdeaStarter(client: PoolClient, projectId: string, accountId: string, text: string) {
   await prepareDraft(client, projectId, accountId, 'idea', { text })
+}
+
+function checkProviderDraft(text: string) {
+  const scenes = parseScenes(text)
+  const segments = scenes.flatMap(scene => parseSceneSegments(scene.text, scene.start))
+  if (!scenes.every(scene => Boolean(scene.location)) || !segments.some(segment => segment.kind === 'action')) {
+    throw new TextModelError(502, '文本模型返回的内容缺少场次地点或动作，暂未保存草稿。可以继续生成。')
+  }
+  return { verdict: 'pass', metrics: { sceneCount: scenes.length, actionCount: segments.filter(segment => segment.kind === 'action').length } }
 }
 
 async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftArtifact> {
@@ -147,6 +175,11 @@ async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftA
     throw new Error('Outline plan has the wrong duration')
   }
   if (claim.step === draftStep) {
+    if (run.writerSource === 'provider') {
+      const written = await expandWithTextModel(run.mode, flow.readSource(planning.payload), run.durationSeconds)
+      checkProviderDraft(written.text)
+      return { kind: 'script_proposal', payload: { planId: planning.artifactId, ...written } }
+    }
     return { kind: 'script_proposal', payload: { planId: planning.artifactId, text: flow.write(planning.payload) } }
   }
   if (claim.step !== reviewStep) throw new Error('Unknown draft step')
@@ -159,7 +192,9 @@ async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftA
   if (!('scriptId' in source) || source.scriptId !== run.scriptId || source.mode !== run.mode) throw new Error('Missing draft source')
   const proposal = proposalSchema.parse(writing.payload)
   if (proposal.planId !== planning.artifactId) throw new Error('Draft refers to a different story plan')
-  const review = flow.review(source.text, planning.payload, proposal.text)
+  if (Boolean(proposal.generation) !== (run.writerSource === 'provider')) throw new Error('Draft writer source mismatch')
+  if (proposal.generation && flow.readSource(planning.payload) !== source.text) throw new Error('Draft source did not match the plan')
+  const review = proposal.generation ? checkProviderDraft(proposal.text) : flow.review(source.text, planning.payload, proposal.text)
   return { kind: 'review_report', payload: { ...review, planId: planning.artifactId, draftId: writing.artifactId }, proposal }
 }
 
@@ -170,7 +205,10 @@ async function publishDraft(client: PoolClient, run: DraftRun, proposal: Proposa
   if (!rowCount) throw new HttpError(404, '找不到这个项目。')
   const previous = await readProjectState(client, run.projectId)
   if (previous.source?.id !== run.scriptId || previous.versions.length) throw new HttpError(409, '这份原始输入已保存草稿。')
-  const version = buildScriptVersion(previous.source, 'template', proposal.text)
+  const version = {
+    ...buildScriptVersion(previous.source, proposal.generation ? 'generated' : 'template', proposal.text),
+    ...(proposal.generation ? { generation: proposal.generation } : {}),
+  }
   await writeProjectState(client, run.projectId, run.accountId, previous, { ...previous, versions: [version] }, false)
   await client.query(`
     INSERT INTO manju_domain.${workflows[run.mode].resultTable}
@@ -194,7 +232,8 @@ export async function generateScriptDraft(projectId: string, accountId: string, 
     try {
       artifact = await executeDraftStep(run, claim)
     } catch (error) {
-      await finishWorkflowStep(run, claim, 'script_draft_failed')
+      await finishWorkflowStep(run, claim, error instanceof TextModelError ? 'text_model_failed' : 'script_draft_failed')
+      if (error instanceof TextModelError) throw error
       if (error instanceof AgentToolError && error.code === 'storage_error') {
         throw new HttpError(503, '暂时无法读取创作任务，请稍后重试。')
       }
@@ -210,4 +249,78 @@ export async function generateScriptDraft(projectId: string, accountId: string, 
     [run.projectId, run.runId],
   )
   if (!rowCount) throw new HttpError(409, '草稿仍在生成，请稍后继续。')
+}
+
+export async function rewriteScriptWithModel(projectId: string, accountId: string, baseVersionId: string, requestId: string) {
+  const workflowKey = 'script.model_rewrite'
+  const scope = { projectId, accountId, versionId: baseVersionId, workflowKey, workflowVersion }
+  const prepared = await transaction(async (client) => {
+    const { rows: [project] } = await client.query<{ archived_at: Date | null }>(`
+      SELECT archived_at FROM public.projects WHERE id = $1 AND owner_id = $2 FOR UPDATE
+    `, [projectId, accountId])
+    if (!project) throw new HttpError(404, '找不到这个项目。')
+    if (project.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
+    const { rows: [previousRun] } = await client.query<{
+      id: string; script_version_id: string | null; workflow_key: string; version_id: string | null
+    }>(`
+      SELECT run.id, run.script_version_id, run.workflow_key, result.version_id
+      FROM manju_domain.agent_runs run
+      LEFT JOIN manju_domain.script_model_rewrite_results result
+        ON (result.project_id, result.run_id) = (run.project_id, run.id)
+      WHERE run.project_id = $1 AND run.idempotency_key = $2
+    `, [projectId, requestId])
+    if (previousRun && (previousRun.script_version_id !== baseVersionId || previousRun.workflow_key !== workflowKey)) {
+      throw new HttpError(409, '这次生成请求已用于其他剧本，请重新提交。')
+    }
+    if (previousRun?.version_id) return null
+    if (!textModelActive) throw new TextModelError(503, '请保存文本模型设置并重新打开片场，然后用模型重写。')
+    const record = await readProjectState(client, projectId)
+    const { source, versions, shortFilm } = record
+    const base = versions.find(version => version.id === baseVersionId)
+    if (!source || base?.sourceId !== source.id) throw new HttpError(404, '找不到要重写的剧本版本。')
+    if (source.mode === 'import') throw new HttpError(422, '导入的原稿可以编辑成新版本。模型重写用于创意和大纲。')
+    ensureShortFilmBriefConfirmed(shortFilm)
+    const runId = previousRun?.id ?? randomUUID()
+    if (!previousRun) {
+      await client.query(`
+        INSERT INTO manju_domain.agent_runs
+          (project_id, id, episode_id, script_id, script_version_id, requested_by, workflow_version, idempotency_key, workflow_key)
+        VALUES ($1, $2, $1, $3, $4, $5, $6, $7, $8)
+      `, [projectId, runId, source.id, baseVersionId, accountId, workflowVersion, requestId, workflowKey])
+      await client.query(`
+        INSERT INTO manju_domain.agent_tasks (project_id, run_id, id, role, step_key, state)
+        VALUES ($1, $2, $3, 'writer', $4, 'ready')
+      `, [projectId, runId, randomUUID(), `${workflowKey}.draft`])
+    }
+    return { run: { ...scope, runId }, source, durationSeconds: shortFilm?.durationSeconds ?? defaultDurationSeconds }
+  })
+  if (!prepared) return
+  const { run, source, durationSeconds } = prepared
+  const claim = await claimWorkflowStep(run)
+  if (!claim) {
+    const written = await pool.query('SELECT 1 FROM manju_domain.script_model_rewrite_results WHERE project_id = $1 AND run_id = $2', [projectId, run.runId])
+    if (written.rowCount) return
+    throw new HttpError(409, '正在生成剧本，请稍后继续查看。')
+  }
+  let written: Awaited<ReturnType<typeof expandWithTextModel>>
+  try {
+    // Only idea and outline sources reach this point. The original remains linked to the new version.
+    written = await expandWithTextModel(source.mode === 'outline' ? 'outline' : 'idea', source.text, durationSeconds)
+    checkProviderDraft(written.text)
+  } catch (error) {
+    await finishWorkflowStep(run, claim, 'text_model_failed')
+    throw error
+  }
+  await finishWorkflowStep(run, claim, { kind: 'script_proposal', payload: { baseVersionId, ...written } }, async (client) => {
+    const { rowCount } = await client.query('SELECT 1 FROM public.projects WHERE id = $1 AND owner_id = $2 FOR UPDATE', [projectId, accountId])
+    if (!rowCount) throw new HttpError(404, '找不到这个项目。')
+    const previous = await readProjectState(client, projectId)
+    const version = { ...buildScriptVersion(source, 'generated', written.text), baseVersionId, generation: written.generation }
+    await writeProjectState(client, projectId, accountId, previous, { ...previous, versions: [...previous.versions, version] }, false)
+    await client.query(`
+      INSERT INTO manju_domain.script_model_rewrite_results (project_id, episode_id, run_id, version_id)
+      VALUES ($1, $1, $2, $3)
+    `, [projectId, run.runId, version.id])
+    await client.query('UPDATE public.projects SET revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1', [projectId])
+  })
 }

@@ -5,8 +5,8 @@ import { mediaStarterPromptLimit, scriptDraftInputLimit, scriptImportTextLimit }
 import type { HomePromptDraft } from '../useWorkspace'
 import { skillPresets } from './workspace/skill-presets'
 
-const props = defineProps<{ busy: boolean }>()
-const emit = defineEmits<{ submit: []; skills: [] }>()
+const props = defineProps<{ busy: boolean; textModel?: string; modelSettings: boolean }>()
+const emit = defineEmits<{ submit: []; skills: []; settings: [] }>()
 const draft = defineModel<HomePromptDraft>({ required: true })
 const helpId = useId()
 const instructionsId = useId()
@@ -51,6 +51,7 @@ const prompt = computed({
 })
 const active = computed(() => modes[mode.value])
 const fromScript = computed(() => mode.value === 'short-film' && draft.value.filmSource === 'import')
+const isWriting = computed(() => mode.value === 'agent' || mode.value === 'short-film' && !fromScript.value)
 const limit = computed(() => {
   if (fromScript.value) return scriptImportTextLimit
   return mode.value === 'image' || mode.value === 'video' ? mediaStarterPromptLimit : scriptDraftInputLimit
@@ -139,10 +140,16 @@ async function usePreset(seed: string) {
       </p>
       <span class="prompt-count" aria-hidden="true">{{ prompt.length }} / {{ limit }}</span>
     </div>
+    <div v-if="isWriting" class="prompt-model">
+      <span>{{ textModel ? `编剧模型：${textModel}` : '编剧方式：本地模板' }}</span>
+      <button v-if="modelSettings" class="breadcrumb" type="button" :disabled="busy" @click="emit('settings')">模型设置</button>
+    </div>
   </form>
 </template>
 
 <style scoped>
+.prompt-model { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 5px; color: #d2c0ef; font-size: 13px; }
+.prompt-model span { overflow-wrap: anywhere; }
 .prompt-sheet {
   min-width: 0;
   padding: clamp(16px, 2.5vw, 26px);

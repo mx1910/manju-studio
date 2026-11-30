@@ -15,7 +15,7 @@ import { mediaStorage } from './media-storage.ts'
 import { startMediaTransfers } from './media-transfer.ts'
 import { projectRouter } from './projects.ts'
 import { seriesRouter } from './series.ts'
-import { textProvider } from './text-model.ts'
+import { textModelId, textProvider } from './text-model.ts'
 
 const app = express()
 const host = process.env.MANJU_HOST || '127.0.0.1'
@@ -39,7 +39,7 @@ app.get('/api/health', async (_req, res) => {
 })
 app.use('/api/auth', authRouter)
 app.get('/api/config', requireUser, (_req, res) => {
-  res.json({ textProvider, ...(desktopModelSettingsEnabled ? { desktopModelSettings: true } : {}) })
+  res.json({ textProvider, ...(textModelId ? { textModel: textModelId } : {}), ...(desktopModelSettingsEnabled ? { desktopModelSettings: true } : {}) })
 })
 if (desktopModelSettingsEnabled) app.use('/api/desktop-settings/models', requireUser, desktopModelSettingsRouter)
 app.use('/api/provider-media/agnes', agnesMediaRouter)

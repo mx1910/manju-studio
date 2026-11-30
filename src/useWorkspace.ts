@@ -10,7 +10,6 @@ export type ProjectPage = 'short-film' | 'agent' | 'media-generation' | 'overvie
 export type StudioPage = WorkspacePage | ProjectPage | SeriesPage | 'model-settings'
 export type HomePromptDraft = { mode: 'short-film' | 'agent' | 'image' | 'video'; text: string; filmSource: ShortFilmSeed['sourceMode'] }
 export type CreativeStarter = 'idea' | 'short-film' | 'blank'
-export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
 export type ProjectStart = ProjectExample
@@ -27,7 +26,7 @@ export function useWorkspace() {
   const series = shallowRef<DramaSeries | null>(null)
   const project = shallowRef<Project | null>(null)
   const page = shallowRef<StudioPage>('home')
-  const textProvider = shallowRef<TextProvider>('local-template')
+  const activeTextModel = shallowRef<string>()
   const desktopModelSettings = shallowRef(false)
   const loading = shallowRef(true)
   const busy = shallowRef(false)
@@ -35,6 +34,7 @@ export function useWorkspace() {
   const notice = shallowRef('')
   const homeDraft = shallowRef<HomePromptDraft>({ mode: 'agent', text: '', filmSource: 'idea' })
   let pendingStarter: { mode: HomePromptDraft['mode']; prompt: string; requestId: string } | undefined
+  let pendingRewrite: { projectId: string; versionId: string; requestId: string } | undefined
 
   function reset() {
     user.value = null
@@ -45,10 +45,11 @@ export function useWorkspace() {
     series.value = null
     project.value = null
     page.value = 'home'
-    textProvider.value = 'local-template'
+    activeTextModel.value = undefined
     desktopModelSettings.value = false
     homeDraft.value = { mode: 'agent', text: '', filmSource: 'idea' }
     pendingStarter = undefined
+    pendingRewrite = undefined
   }
 
   async function run(action: () => Promise<void>, signIn = false) {
@@ -76,11 +77,11 @@ export function useWorkspace() {
     const [list, archived, config] = await Promise.all([
       api<ProjectSummary[]>('/projects'),
       api<ProjectSummary[]>('/projects?archived=true'),
-      api<{ textProvider: TextProvider; desktopModelSettings?: boolean }>('/config'),
+      api<{ textModel?: string; desktopModelSettings?: boolean }>('/config'),
     ])
     projects.value = list
     archivedProjects.value = archived
-    textProvider.value = config.textProvider
+    activeTextModel.value = config.textModel
     desktopModelSettings.value = config.desktopModelSettings === true
   }
 
@@ -253,7 +254,7 @@ export function useWorkspace() {
           ? await api<Project>(`${scriptPath}/import?filename=${encodeURIComponent(start.file.name)}`, {
             method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: start.file,
           })
-          : await api<Project>(scriptPath, json('POST', start.mode === 'outline' ? { ...start, localOnly: true } : start))
+          : await api<Project>(scriptPath, json('POST', start))
         remember(updated)
       } catch (cause) {
         if (!(cause instanceof ApiError && cause.status === 401)) {
@@ -325,7 +326,8 @@ export function useWorkspace() {
     const draftPath = current.source?.mode === 'outline' ? '/script/outline/resume' : '/script'
     const input = draftPath !== '/script' ? {}
       : brief.sourceMode === 'import' ? { mode: 'import', text: brief.sourceText }
-        : { mode: 'outline', text: brief.synopsis, durationSeconds: brief.durationSeconds, localOnly: true }
+        : { mode: 'outline', text: brief.synopsis, durationSeconds: brief.durationSeconds,
+          ...(current.seriesEpisode ? { localOnly: true } : {}) }
     try {
       remember(await api<Project>(`${projectPath}${draftPath}`, json('POST', input)))
     } catch (cause) {
@@ -335,7 +337,7 @@ export function useWorkspace() {
       }
       throw cause
     }
-    notice.value = brief.sourceMode === 'import' ? '已保留剧本原稿，可在编剧台确认。' : '已生成单集剧本草稿，可在编剧台确认。'
+    notice.value = brief.sourceMode === 'import' ? '已导入原稿，可以核对并确认。' : '剧本已生成，可以在本页编辑和确认。'
   }
 
   const saveShortFilm = (input: ShortFilmBriefInput) => run(async () => {
@@ -361,16 +363,35 @@ export function useWorkspace() {
     if (project.value && !project.value.archivedAt) await generateShortFilmDraft(project.value)
   })
 
+  const rewriteWithModel = () => run(async () => {
+    const current = project.value
+    const version = current?.versions.at(-1)
+    if (!current || !version || current.archivedAt || !activeTextModel.value || current.source?.mode === 'import') return
+    if (pendingRewrite?.projectId !== current.id || pendingRewrite.versionId !== version.id) {
+      pendingRewrite = { projectId: current.id, versionId: version.id, requestId: crypto.randomUUID() }
+    }
+    const saved = await api<Project>(`/projects/${current.id}/script/with-model`, json('POST', {
+      baseVersionId: version.id, requestId: pendingRewrite.requestId,
+    }))
+    if (!saved.versions.some(item => item.baseVersionId === version.id && item.generation?.source === 'provider')) {
+      throw new ApiError(409, '文本模型仍在生成，请稍后继续查看。')
+    }
+    remember(saved)
+    pendingRewrite = undefined
+    notice.value = '已生成新的剧本版本，可以核对并确认。'
+  })
+
   const mutate = (
     path: string,
     options: RequestInit,
     message?: string,
-    { refreshOnFailure = false }: { refreshOnFailure?: boolean } = {},
+    { refreshOnFailure = false, nextPage }: { refreshOnFailure?: boolean; nextPage?: ProjectPage } = {},
   ) => run(async () => {
     if (!project.value) return
     const projectPath = `/projects/${project.value.id}`
     try {
       remember(await api<Project>(`${projectPath}${path}`, options))
+      if (nextPage) page.value = nextPage
       if (message) notice.value = message
     } catch (cause) {
       if (refreshOnFailure && !(cause instanceof ApiError && cause.status === 401)) {
@@ -389,7 +410,7 @@ export function useWorkspace() {
     notice.value = ''
   }
 
-  return { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-    openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, mutate, navigate,
+  return { user, projects, archivedProjects, project, page, activeTextModel, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
+    openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, rewriteWithModel, mutate, navigate,
     series, seriesItems, archivedSeries, loadSeries, openSeries, createSeries, saveSeries, archiveSeries, openSeriesEpisode, openEpisodeDirector, importSeriesAssets }
 }

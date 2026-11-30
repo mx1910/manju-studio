@@ -1,5 +1,8 @@
 import { isAbsolute, parse } from 'node:path'
+import { isModelIdentifier, isOfficialAgnesOrigin, normalizeModelBaseUrl } from '../shared/model-address.ts'
 import { HttpError } from './http.ts'
+
+export { isModelIdentifier, normalizeModelBaseUrl }
 
 const settingsDirectory = process.env.MANJU_DESKTOP_SETTINGS_DIR?.trim()
 export const desktopModelEnvironmentEnabled = Boolean(
@@ -7,19 +10,6 @@ export const desktopModelEnvironmentEnabled = Boolean(
   && settingsDirectory && isAbsolute(settingsDirectory)
   && (process.platform !== 'win32' || /^[a-z]:[\\/]$/iu.test(parse(settingsDirectory).root)),
 )
-
-const agnesOrigin = 'https://apihub.agnes-ai.com'
-const loopback = new Set(['localhost', '127.0.0.1', '[::1]'])
-const endpointSuffix = /\/(?:models|chat\/completions|images\/(?:generations|edits)|videos|agnesapi)$/u
-
-export function normalizeModelBaseUrl(value: string): string | undefined {
-  const raw = value.trim()
-  if (!raw || raw.length > 500 || /[\u0000-\u0020\u007f"'\\?#]/u.test(raw)) return
-  const url = URL.parse(raw)
-  if (!url || url.username || url.password || !url.hostname) return
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback.has(url.hostname))) return
-  return url.origin + url.pathname.replace(/\/+$/u, '').replace(endpointSuffix, '').replace(/\/+$/u, '')
-}
 
 export function modelApiEndpoint(baseUrl: string, suffix: string): URL {
   const normalized = normalizeModelBaseUrl(baseUrl)
@@ -32,16 +22,17 @@ export function modelApiEndpoint(baseUrl: string, suffix: string): URL {
 
 export function isOfficialAgnesBaseUrl(baseUrl: string): boolean {
   const normalized = normalizeModelBaseUrl(baseUrl)
-  return normalized === agnesOrigin || normalized === `${agnesOrigin}/v1`
-}
-
-export function isModelIdentifier(value: string): boolean {
-  return /^[a-z0-9][a-z0-9_./:+@-]{0,127}$/iu.test(value)
+  if (!normalized) return false
+  const url = new URL(normalized)
+  return isOfficialAgnesOrigin(url.origin) && url.pathname === '/v1'
 }
 
 type ModelKind = 'text' | 'image' | 'video'
 type ModelEntry = { id: string; label: string }
+type ModelCatalog = { baseUrl: string; models: ModelEntry[] }
 const maxCatalogBytes = 1_048_576
+
+export class ModelCatalogUnavailable extends HttpError {}
 
 function attributes(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -57,26 +48,28 @@ function modelKinds(model: Record<string, unknown>, id: string) {
   const types = values.filter((value): value is string => typeof value === 'string').map(value => value.toLowerCase())
   const declared = new Set<ModelKind>()
   for (const type of types) {
-    if (/\b(?:text|chat|language)\b/u.test(type)) declared.add('text')
-    if (/\b(?:image|image-generation)\b/u.test(type)) declared.add('image')
-    if (/\b(?:video|video-generation)\b/u.test(type)) declared.add('video')
+    const output = type.split(/-to-|_to_/u).at(-1) ?? type
+    if (/\b(?:text|chat|language)\b/u.test(output)) declared.add('text')
+    if (/\b(?:image|image-generation)\b/u.test(output)) declared.add('image')
+    if (/\b(?:video|video-generation)\b/u.test(output)) declared.add('video')
   }
   if (declared.size || types.some(type => /(?:audio|embedding|moderation|rerank)/u.test(type))) return declared
   if (/(?:embed|moderation|whisper|transcrib|rerank|(?:^|[-_/])tts(?:$|[-_/]))/iu.test(id)) return declared
   if (/(?:^|[-_./])(?:video|sora|veo|kling|seedance|wan\d*)(?:$|[-_./\d])/iu.test(id)) declared.add('video')
   else if (/(?:^|[-_./])(?:image|flux|dall-e|imagen|seedream|stable-diffusion)(?:$|[-_./\d])/iu.test(id)) declared.add('image')
-  else if (/(?:^|[-_./])(?:text|chat|deepseek|gpt|llama|qwen|claude)(?:$|[-_./\d])/iu.test(id)) declared.add('text')
+  else if (/(?:^|[-_./])(?:text|chat|deepseek|gpt|llama|qwen|claude)(?:$|[-_./\d])|^agnes-\d/iu.test(id)) declared.add('text')
   return declared.size ? declared : undefined
 }
 
 export function parseModelCatalog(payload: unknown, kind: ModelKind): ModelEntry[] {
   const record = attributes(payload)
-  const entries = Array.isArray(payload) ? payload : record?.data ?? record?.models
-  if (!Array.isArray(entries)) throw new HttpError(422, '服务返回的模型列表格式无法识别。')
+  const nested = attributes(record?.data) ?? attributes(record?.result)
+  const entries = [payload, record?.data, record?.models, nested?.models, nested?.list].find(Array.isArray)
+  if (!entries) throw new ModelCatalogUnavailable(422, '服务未返回可识别的模型列表。可以手动填写模型 ID。')
   const models = new Map<string, ModelEntry>()
   for (const item of entries) {
     const model = typeof item === 'string' ? { id: item } : attributes(item)
-    const id = model?.id ?? model?.model ?? model?.name
+    const id = model?.id ?? model?.model ?? model?.model_id ?? model?.name
     if (!model || typeof id !== 'string' || !isModelIdentifier(id) || models.has(id)) continue
     const kinds = modelKinds(model, id)
     if (kinds && !kinds.has(kind)) continue
@@ -92,7 +85,7 @@ export function parseModelCatalog(payload: unknown, kind: ModelKind): ModelEntry
 
 async function catalogJson(response: Response) {
   const reader = response.body?.getReader()
-  if (!reader) throw new HttpError(422, '服务没有返回模型列表。')
+  if (!reader) throw new ModelCatalogUnavailable(422, '服务没有返回模型列表。可以手动填写模型 ID。')
   const buffers: Uint8Array[] = []
   let size = 0
   try {
@@ -107,18 +100,15 @@ async function catalogJson(response: Response) {
       buffers.push(item.value)
     }
     try { return JSON.parse(Buffer.concat(buffers, size).toString('utf8')) as unknown }
-    catch { throw new HttpError(422, '服务返回的模型列表格式无法识别。') }
+    catch { throw new ModelCatalogUnavailable(422, '服务未返回可识别的模型列表。可以手动填写模型 ID。') }
   } finally {
     void reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
 }
 
-export async function fetchModelCatalog(baseUrl: string, key: string, kind: ModelKind): Promise<ModelEntry[]> {
-  const normalized = normalizeModelBaseUrl(baseUrl)
-  if (!normalized) throw new HttpError(422, '请输入有效的 HTTPS 模型服务地址，或本机 HTTP 地址。')
-  const endpoint = modelApiEndpoint(normalized === agnesOrigin ? `${normalized}/v1` : normalized, 'models')
-  const signal = AbortSignal.timeout(10_000)
+async function readCatalog(baseUrl: string, key: string, kind: ModelKind, signal: AbortSignal): Promise<ModelCatalog> {
+  const endpoint = modelApiEndpoint(baseUrl, 'models')
   try {
     const response = await fetch(endpoint, {
       headers: { Accept: 'application/json', Authorization: `Bearer ${key}` },
@@ -126,15 +116,31 @@ export async function fetchModelCatalog(baseUrl: string, key: string, kind: Mode
     })
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined)
-      if (response.status === 401 || response.status === 403) throw new HttpError(422, '模型服务拒绝了 API Key，请核对密钥和权限。')
-      if ([404, 405, 501].includes(response.status)) throw new HttpError(404, '该服务没有开放模型列表，可以手动填写模型名。')
+      if (response.status === 401 || response.status === 403) throw new HttpError(422, '模型服务拒绝了 API Key，请核对密钥、服务地址和权限。')
+      if ([404, 405, 501].includes(response.status)) throw new ModelCatalogUnavailable(404, '该地址未开放模型列表。请核对 API 基础 URL，或手动填写模型 ID。')
       if (response.status >= 300 && response.status < 400) throw new HttpError(422, '模型地址要求跳转，请填写最终服务地址。')
       if (response.status === 429) throw new HttpError(429, '模型服务请求过多，请稍后再识别。')
+      if (response.status === 402) throw new HttpError(422, '模型服务提示额度不足，请在供应商后台核对额度。')
       throw new HttpError(502, `模型服务暂时无法返回模型列表（HTTP ${response.status}）。`)
     }
-    return parseModelCatalog(await catalogJson(response), kind)
+    return { baseUrl, models: parseModelCatalog(await catalogJson(response), kind) }
   } catch (cause) {
     if (cause instanceof HttpError) throw cause
     throw new HttpError(502, signal.aborted ? '识别模型超时，请检查服务地址。' : '无法连接模型服务，请检查 URL 和网络。')
+  }
+}
+
+export async function fetchModelCatalog(baseUrl: string, key: string, kind: ModelKind): Promise<ModelCatalog> {
+  const normalized = normalizeModelBaseUrl(baseUrl)
+  if (!normalized) throw new HttpError(422, '请输入有效的 HTTPS 模型服务地址，或本机 HTTP 地址。')
+  const signal = AbortSignal.timeout(10_000)
+  try {
+    return await readCatalog(normalized, key, kind, signal)
+  } catch (error) {
+    const path = new URL(normalized).pathname
+    if (!(error instanceof ModelCatalogUnavailable) || (path !== '/' && path !== '/api')) throw error
+    // Treat a missing catalog on a bare gateway as a possible omitted API version.
+    // The second request stays on the configured origin and never follows redirects.
+    return readCatalog(`${normalized}/v1`, key, kind, signal)
   }
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { DesktopModelDiscovery, DesktopModelKind, DesktopModelSlot } from '../../shared/domain.js'
+import { normalizeModelBaseUrl, normalizeModelKeyInput } from '../../shared/model-address.js'
 import { ApiError, api, json } from '../api'
 import { keepsSavedModelKey, modelEndpointOrigin } from './model-settings-draft'
 import type { ModelSlotDraft } from './model-settings-draft'
@@ -10,23 +11,29 @@ const props = defineProps<{
   title: string
   saved: DesktopModelSlot
   disabled: boolean
+  restartRequired: boolean
 }>()
 const draft = defineModel<ModelSlotDraft>({ required: true })
 const discovered = shallowRef<DesktopModelDiscovery>()
 const lookupError = shallowRef('')
 const identifying = shallowRef(false)
-const manual = shallowRef(false)
+const manual = shallowRef(true)
 let draftKeyOrigin: string | undefined
 let request: AbortController | undefined
+let discoveredAddress: string | undefined
 
 const reusesKey = computed(() => keepsSavedModelKey(props.saved, draft.value))
+const cleanKey = computed(() => normalizeModelKeyInput(draft.value.key))
+const validAddress = computed(() => Boolean(normalizeModelBaseUrl(draft.value.baseUrl)))
+const validNewKey = computed(() => /^[\x21-\x7e]{1,1024}$/u.test(cleanKey.value))
 const canIdentify = computed(() => !props.disabled && !identifying.value && Boolean(
-  modelEndpointOrigin(draft.value.baseUrl) && (draft.value.key.trim() || reusesKey.value),
+  validAddress.value && (draft.value.key.trim() ? validNewKey.value : reusesKey.value),
 ))
 const keyPlaceholder = computed(() => reusesKey.value ? '已保存，留空保留' : '输入该服务的 API Key')
 const status = computed(() => {
   if (props.saved.active) return '当前已启用'
-  if (props.saved.keyConfigured) return '密钥已保存'
+  if (props.saved.keyConfigured && props.saved.model && props.restartRequired) return '配置已保存 · 待重启'
+  if (props.saved.keyConfigured) return '密钥已保存 · 尚未启用'
   return '待配置'
 })
 const modelOptions = computed(() => {
@@ -42,7 +49,8 @@ function updateBaseUrl(value: string) {
   const nextOrigin = modelEndpointOrigin(value)
   const key = nextOrigin && draftKeyOrigin && nextOrigin !== draftKeyOrigin ? '' : draft.value.key
   draftKeyOrigin = key ? draftKeyOrigin ?? nextOrigin : undefined
-  const sameAddress = value.trim().replace(/\/+$/u, '') === draft.value.baseUrl.trim().replace(/\/+$/u, '')
+  const normalized = normalizeModelBaseUrl(value)
+  const sameAddress = normalized !== undefined && normalized === normalizeModelBaseUrl(draft.value.baseUrl)
   draft.value = { ...draft.value, baseUrl: value, key, model: sameAddress ? draft.value.model : '' }
 }
 
@@ -68,17 +76,23 @@ function cancelDiscovery() {
   identifying.value = false
 }
 
-watch([() => draft.value.baseUrl.trim(), () => draft.value.key.trim(), () => draft.value.removeKey, () => props.saved], () => {
+watch([() => draft.value.baseUrl.trim(), () => draft.value.key.trim(), () => draft.value.removeKey, () => props.saved],
+  ([baseUrl, key, removeKey, saved], [, oldKey, oldRemoveKey, oldSaved]) => {
+  const discoveryAddressChange = discoveredAddress === baseUrl && key === oldKey && removeKey === oldRemoveKey && saved === oldSaved
+  discoveredAddress = undefined
+  if (discoveryAddressChange) return
   cancelDiscovery()
   discovered.value = undefined
   lookupError.value = ''
+  manual.value = true
   if (!draft.value.key.trim()) draftKeyOrigin = undefined
-})
+}, { flush: 'sync' })
 
 async function identifyModels() {
   if (!canIdentify.value) return
   const controller = new AbortController()
-  const { baseUrl, key } = draft.value
+  const { baseUrl } = draft.value
+  const key = cleanKey.value
   request = controller
   identifying.value = true
   lookupError.value = ''
@@ -86,14 +100,15 @@ async function identifyModels() {
   try {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
     const result = await api<DesktopModelDiscovery>('/desktop-settings/models/discover', {
-      ...json('POST', { kind: props.kind, baseUrl: baseUrl.trim(), ...(key.trim() ? { key: key.trim() } : {}) }), signal,
+      ...json('POST', { kind: props.kind, baseUrl: baseUrl.trim(), ...(key ? { key } : {}) }), signal,
     })
     if (signal.aborted || request !== controller) return
+    const current = draft.value
+    const onlyModel = result.models.length === 1 ? result.models[0].id : ''
+    if (current.baseUrl.trim() !== result.baseUrl) discoveredAddress = result.baseUrl
+    draft.value = { ...current, baseUrl: result.baseUrl, model: current.model || onlyModel }
     discovered.value = result
     manual.value = !result.models.length
-    if (result.models.length && draft.value.model && !result.models.some(model => model.id === draft.value.model)) {
-      updateModel('')
-    }
   } catch (cause) {
     if (controller.signal.aborted || request !== controller) return
     lookupError.value = cause instanceof ApiError ? cause.message : '暂时无法读取模型列表，请检查连接后重试。'
@@ -124,11 +139,13 @@ onBeforeUnmount(cancelDiscovery)
       </label>
       <label>
         API Key
-        <input :value="draft.key" type="password" maxlength="1024" autocomplete="new-password" autocapitalize="off"
+        <input :value="draft.key" type="password" maxlength="1032" autocomplete="new-password" autocapitalize="off"
           :spellcheck="false" :disabled="disabled || draft.removeKey" :placeholder="keyPlaceholder"
           @input="updateKey(($event.target as HTMLInputElement).value)">
       </label>
     </div>
+    <p v-if="draft.baseUrl.trim() && !validAddress" class="muted">请填写有效的 HTTPS API 地址。本机模型也可用 localhost 的 HTTP 地址。</p>
+    <p v-if="draft.key.trim() && !validNewKey" class="muted">请粘贴 API Key 本身，或粘贴完整的 Bearer 值。</p>
     <p v-if="draft.removeKey" class="muted">保存后将移除此项已保存的密钥。</p>
     <div class="slot-controls">
       <button type="button" class="button secondary" :disabled="!canIdentify" @click="identifyModels">
@@ -140,9 +157,9 @@ onBeforeUnmount(cancelDiscovery)
     </div>
     <p v-if="lookupError" class="feedback error" role="alert">{{ lookupError }}</p>
     <p v-else-if="discovered" class="muted" role="status">
-      <template v-if="!discovered.models.length">该地址未返回可选模型，可以手动填写模型名。</template>
-      <template v-else-if="discovered.source === 'built-in'">已加载该服务的内置模型列表。</template>
-      <template v-else>已识别 {{ discovered.models.length }} 个模型，请选择一个。</template>
+      <template v-if="!discovered.models.length">服务已响应，列表里没有此类可选模型。若供应商给出了模型 ID，可手动填写。</template>
+      <template v-else-if="discovered.source === 'built-in'">服务未提供模型列表，已显示片场支持的 Agnes 模型。API Key 是否可生成，仍需在提交任务时验证。</template>
+      <template v-else>模型列表已返回，共 {{ discovered.models.length }} 个可选模型。生成能力可在实际任务中验证。</template>
     </p>
     <div class="slot-model">
       <label v-if="manual">

@@ -140,7 +140,14 @@ export interface ScriptVersion {
   text: string
   scenes: ScriptScene[]
   suggestions?: ScriptSuggestion[]
+  generation?: ScriptTextGeneration
   createdAt: string
+}
+
+export interface ScriptTextGeneration {
+  source: 'provider'
+  model: string
+  totalTokens?: number
 }
 
 export const assetReferenceViewKinds = ['front', 'side', 'three-quarter', 'back', 'overview', 'detail', 'other'] as const
@@ -553,6 +560,7 @@ export type DesktopModelSettingsPatch = Partial<Record<DesktopModelKind, {
 }>>
 
 export interface DesktopModelDiscovery {
+  baseUrl: string
   models: { id: string; label: string }[]
   source: 'remote' | 'built-in'
 }

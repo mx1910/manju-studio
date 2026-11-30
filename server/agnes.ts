@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { maxGenerationUnits } from '../shared/domain.ts'
+import { isOfficialAgnesOrigin } from '../shared/model-address.ts'
 import { publicOrigin } from './http.ts'
 import { isOfficialAgnesBaseUrl, modelApiEndpoint } from './model-endpoint.ts'
 import { readRuntimeModelSlot } from './runtime-model-slots.ts'
@@ -73,11 +74,11 @@ function configuredMediaModel(kind: 'IMAGE' | 'VIDEO', legacy: readonly NativeMo
   const supported = legacy.find(([modelId]) => modelId === selected.modelId)
   if (official && !supported) return []
   const protocol = official ? 'agnes' : 'compatible'
-  const baseUrl = official ? agnesBaseUrl : selected.baseUrl
+  const baseUrl = selected.baseUrl
   // Include the destination in the persistent approval identity so saved tasks
   // cannot be sent to a different gateway that happens to use the same model ID.
   const endpointHash = createHash('sha256').update(baseUrl).digest('hex').slice(0, 24)
-  const providerId = official ? agnesProviderId : `desktop-${kind.toLowerCase()}-${endpointHash}`
+  const providerId = baseUrl === agnesBaseUrl ? agnesProviderId : `desktop-${kind.toLowerCase()}-${endpointHash}`
   const nativeUnits = official && supported ? supported[1] ?? readUnits(supported[2]) : undefined
   return [{ ...selected, baseUrl, providerId, protocol, units: nativeUnits ?? 1 }]
 }
@@ -164,7 +165,8 @@ export async function mediaProviderJson(config: MediaModelConfig, target: string
 
 export async function downloadAgnesOutput(value: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
   const url = URL.parse(value)
-  if (!url || url.protocol !== 'https:' || ![apiOrigin, videoOutputOrigin].includes(url.origin) || url.username || url.password || url.hash) {
+  if (!url || url.protocol !== 'https:' || !(isOfficialAgnesOrigin(url.origin) || url.origin === videoOutputOrigin)
+    || url.username || url.password || url.hash) {
     throw new AgnesOutputError('Unrecognized Agnes output address.')
   }
   const response = await fetch(url, { signal, redirect: 'error', headers: { Accept: 'video/mp4' } })

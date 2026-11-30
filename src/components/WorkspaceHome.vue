@@ -6,12 +6,12 @@ import type { HomePromptDraft, ProjectStart, WorkspacePage } from '../useWorkspa
 import CreativeEntry from './CreativeEntry.vue'
 import HomePrompt from './HomePrompt.vue'
 
-const props = defineProps<{ projects: ProjectSummary[]; busy: boolean; showAdvanced: boolean }>()
+const props = defineProps<{ projects: ProjectSummary[]; busy: boolean; showAdvanced: boolean; textModel?: string; modelSettings: boolean }>()
 const draft = defineModel<HomePromptDraft>({ required: true })
 const emit = defineEmits<{
   open: [id: string]
   create: [title: string, start?: ProjectStart]
-  navigate: [destination: WorkspacePage]
+  navigate: [destination: WorkspacePage | 'model-settings']
   submit: []
 }>()
 const recentProjects = computed(() => props.projects.slice(0, 4))
@@ -38,7 +38,8 @@ watch(() => props.showAdvanced, async open => {
       <h1>从一句创意开拍</h1>
       <p>先写下你的想法，再选择要制作的内容。</p>
     </header>
-    <HomePrompt v-model="draft" :busy="busy" @submit="emit('submit')" @skills="emit('navigate', 'skills')" />
+    <HomePrompt v-model="draft" :busy="busy" :text-model="textModel" :model-settings="modelSettings"
+      @submit="emit('submit')" @skills="emit('navigate', 'skills')" @settings="emit('navigate', 'model-settings')" />
 
     <nav class="home-destinations" aria-label="制作工具">
       <button v-for="link in chapterLinks" :key="link.page" type="button" :disabled="busy" @click="emit('navigate', link.page)">

@@ -28,7 +28,7 @@ import type { ProjectState } from './model/read-project.ts'
 import { writeProjectState } from './model/write-project.ts'
 import { buildScriptVersion, MAX_SCRIPT_LENGTH, readScriptFile } from './script.ts'
 import { analyzeScriptVersion } from './script-analysis.ts'
-import { generateScriptDraft } from './script-drafts.ts'
+import { generateScriptDraft, rewriteScriptWithModel } from './script-drafts.ts'
 import { findScriptOriginal, MAX_SCRIPT_FILE_BYTES, saveScriptOriginal } from './script-original.ts'
 import { planScriptShots } from './script-shot-planning.ts'
 import { decideScriptSuggestion, generateScriptSuggestions } from './script-suggestions.ts'
@@ -40,7 +40,6 @@ import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
 import {
   ensureShortFilmBriefConfirmed, readShortFilmBrief, saveShortFilmSeed, shortFilmBriefInput, shortFilmSceneBindings, shortFilmSeed,
 } from './short-film.ts'
-import { expandWithDeepSeek, textProvider } from './text-model.ts'
 import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
 
 const columns = 'id, title, revision, created_at, updated_at, archived_at'
@@ -167,22 +166,16 @@ async function changeProject(
   return changed
 }
 
-async function addScript(
+function addScript(
   record: ProjectState,
   mode: ScriptMode,
   text: string,
-  { filename, localOnly = false, textModel, durationSeconds }: {
-    filename?: string; localOnly?: boolean; textModel?: 'deepseek'; durationSeconds?: number
-  } = {},
+  filename?: string,
 ) {
   if (record.source) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
   ensureShortFilmBriefConfirmed(record.shortFilm)
-  if (textModel === 'deepseek' && textProvider !== 'deepseek') throw new HttpError(503, '请先配置文本模型。')
   const source: SourceScript = { id: randomUUID(), mode, text, filename, createdAt: new Date().toISOString() }
-  const generated = mode === 'import' || localOnly ? null
-    : await expandWithDeepSeek(mode, text, mode === 'outline' ? durationSeconds : undefined)
-  const kind = mode === 'import' ? 'parsed' : generated ? 'generated' : 'template'
-  record.versions.push(buildScriptVersion(source, kind, generated ?? undefined))
+  record.versions.push(buildScriptVersion(source, mode === 'import' ? 'parsed' : 'template'))
   record.source = source
   return source
 }
@@ -588,20 +581,19 @@ projectRouter.post('/:id/script', async (req, res) => {
     textModel: z.literal('deepseek').optional(),
   }).parse(req.body)
   if (mode !== 'import' && text.length > scriptDraftInputLimit) throw new HttpError(422, '一句话创意或大纲最长 8,000 字。')
-  if (textModel && (mode === 'import' || localOnly)) throw new HttpError(422, 'DeepSeek 生成仅适用于一句话创作和大纲扩写。')
+  if (textModel && (mode === 'import' || localOnly)) throw new HttpError(422, '文本模型生成仅适用于一句话创作和大纲扩写。')
   const user = res.locals.user as User
-  const useWorkflow = mode === 'idea' ? !localOnly
-    : mode === 'outline' && (localOnly || durationSeconds !== undefined || textProvider === 'local-template')
-  if (!textModel && mode !== 'import' && useWorkflow) {
+  if (mode !== 'import' && (!localOnly || mode === 'outline')) {
     const id = uuid.safeParse(req.params.id)
     if (!id.success) throw new HttpError(404, '找不到这个项目。')
     await generateScriptDraft(id.data, user.id, mode, {
       text, ...(mode === 'outline' && durationSeconds !== undefined ? { durationSeconds } : {}),
+      ...(localOnly ? { writerSource: 'local' } : textModel ? { writerSource: 'provider' } : {}),
     })
     return res.status(201).json(await readOwnedProject(id.data, user.id))
   }
-  res.status(201).json(await changeProject(req.params.id, user.id, async (record) => {
-    await addScript(record, mode, text, { localOnly, textModel, durationSeconds })
+  res.status(201).json(await changeProject(req.params.id, user.id, (record) => {
+    addScript(record, mode, text)
     return true
   }))
 })
@@ -613,6 +605,15 @@ projectRouter.post('/:id/script/:mode/resume', async (req, res) => {
   const user = res.locals.user as User
   await generateScriptDraft(id, user.id, mode)
   res.json(await readOwnedProject(id, user.id))
+})
+
+projectRouter.post('/:id/script/with-model', async (req, res) => {
+  const id = uuid.safeParse(req.params.id)
+  if (!id.success) throw new HttpError(404, '找不到这个项目。')
+  const { baseVersionId, requestId } = z.strictObject({ baseVersionId: uuid, requestId: uuid }).parse(req.body)
+  const user = res.locals.user as User
+  await rewriteScriptWithModel(id.data, user.id, baseVersionId, requestId)
+  res.json(await readOwnedProject(id.data, user.id))
 })
 
 projectRouter.post('/:id/script/import', raw({
@@ -628,7 +629,7 @@ projectRouter.post('/:id/script/import', raw({
   res.status(201).json(await changeProject(req.params.id, user.id, async (record, client) => {
     if (record.source) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
     const text = await readScriptFile(filename, content)
-    const source = await addScript(record, 'import', text, { filename })
+    const source = addScript(record, 'import', text, filename)
     source.file = await saveScriptOriginal(client, req.params.id, filename, content)
     return true
   }))
@@ -710,12 +711,15 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     const sourceKey = ({ sceneId, sourceRange }: { sceneId: string; sourceRange?: Shot['sourceRange'] }) =>
       `${sceneId}/${sourceRange?.start}/${sourceRange?.end}`
     const covered = new Set(current.map(sourceKey))
-    const guidedOutline = Boolean(record.shortFilm && version.kind === 'template' && record.source?.mode === 'outline')
-    const pending = planScriptShots(version, guidedOutline ? { mode: 'short-film' } : undefined)
+    const brief = record.shortFilm?.confirmedAt ? record.shortFilm : undefined
+    const guidedOutline = record.shortFilm && record.source?.mode === 'outline'
+    const options = guidedOutline && version.kind === 'template' ? { mode: 'short-film' as const }
+      : guidedOutline && version.generation && brief ? { mode: 'short-film' as const, targetSeconds: brief.durationSeconds }
+        : undefined
+    const pending = planScriptShots(version, options)
       .filter((shot) => !legacyScenes.has(shot.sceneId) && !covered.has(sourceKey(shot)))
     if (!pending.length) return false
 
-    const brief = record.shortFilm?.confirmedAt ? record.shortFilm : undefined
     const initialBindings = record.shortFilm ? shortFilmSceneBindings(record, version.id, maxShotBindings) : undefined
     for (const draft of pending) {
       record.shots.push({

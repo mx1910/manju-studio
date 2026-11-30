@@ -3,8 +3,9 @@ import { computed, onBeforeUnmount, onMounted, reactive, shallowRef } from 'vue'
 import type { DesktopModelKind, DesktopModelSettings, DesktopModelSettingsPatch } from '../../shared/domain.js'
 import { ApiError, api, json } from '../api'
 import ModelSlotForm from './ModelSlotForm.vue'
-import { keepsSavedModelKey, modelEndpointOrigin } from './model-settings-draft'
+import { keepsSavedModelKey } from './model-settings-draft'
 import type { ModelSlotDraft } from './model-settings-draft'
+import { isModelIdentifier, normalizeModelBaseUrl, normalizeModelKeyInput } from '../../shared/model-address.js'
 
 const slots = [
   { kind: 'text', title: '文本模型' },
@@ -40,21 +41,26 @@ const pending = computed((): { patch?: DesktopModelSettingsPatch; reason?: strin
   for (const { kind, title } of slots) {
     const saved = current[kind]
     const draft = drafts[kind]
-    const baseUrl = draft.baseUrl.trim()
+    const rawBaseUrl = draft.baseUrl.trim()
+    const baseUrl = normalizeModelBaseUrl(rawBaseUrl)
     const model = draft.model.trim()
-    const key = draft.removeKey ? null : draft.key.trim() || undefined
-    if (saved.baseUrl === baseUrl && saved.model === model && key === undefined) continue
+    const key = draft.removeKey ? null : normalizeModelKeyInput(draft.key) || undefined
+    if ((saved.baseUrl === baseUrl || saved.baseUrl === rawBaseUrl) && saved.model === model && key === undefined && !draft.key.trim()) continue
 
-    if (!modelEndpointOrigin(baseUrl)) {
+    if (!baseUrl) {
       return { reason: `请填写${title}的有效 URL 地址。` }
+    }
+    if (!draft.removeKey && draft.key.trim() && (!key || !/^[\x21-\x7e]{1,1024}$/u.test(key))) {
+      return { reason: `请填写${title}的有效 API Key。` }
     }
     const keepsKey = keepsSavedModelKey(saved, draft)
     if (key === undefined && saved.keyConfigured && !keepsKey) {
       return { reason: `请为${title}的新地址填写 API Key，或移除旧密钥。` }
     }
-    if ((key || keepsKey) && (!baseUrl || !model)) {
+    if ((key || keepsKey) && !model) {
       return { reason: `请为${title}填写 URL 地址并选一个模型。` }
     }
+    if (model && !isModelIdentifier(model)) return { reason: `请核对${title}的模型 ID，可从供应商复制。` }
     patch[kind] = {
       ...(baseUrl !== saved.baseUrl ? { baseUrl } : {}),
       ...(model !== saved.model ? { model } : {}),
@@ -99,7 +105,7 @@ function save() {
     const next = await api<DesktopModelSettings>(path, { ...json('PATCH', patch), signal })
     if (signal.aborted) return
     setDraft(next)
-    notice.value = '模型设置已保存。'
+    notice.value = next.restartRequired ? '设置已保存，退出片场并重新打开后启用。' : '模型设置已保存。'
   })
 }
 
@@ -126,20 +132,22 @@ onBeforeUnmount(() => {
   <section class="model-settings" aria-labelledby="model-settings-title" :aria-busy="Boolean(operation)">
     <header class="model-settings-header">
       <h1 id="model-settings-title">模型设置</h1>
-      <p class="muted">为文本、图片和视频各选一个模型。识别模型时会向填写的地址查询可用选项。</p>
+      <p class="muted">分别配置文本、图片和视频。可以查询模型列表，也可以直接输入供应商提供的模型 ID。查询列表不会发起生成。</p>
     </header>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <p v-if="notice" class="feedback success" role="status">{{ notice }}</p>
-    <p v-if="settings?.restartRequired" class="model-restart" role="status">
-      重启后生效。在 Windows 通知区域右键片场图标，选择「退出片场」，再从开始菜单打开片场漫剧工作台。
-    </p>
+    <div v-if="settings?.restartRequired" class="model-restart" role="status">
+      <strong>新配置已保存，当前仍使用启动时的配置。</strong>
+      <p>关闭工作台窗口会把程序收起到托盘。请在 Windows 通知区域右键片场图标，选择「退出片场」，再从开始菜单打开「片场漫剧工作台」。</p>
+    </div>
     <p v-if="operation === 'load'" class="muted" role="status">正在读取模型设置…</p>
     <button v-else-if="!settings" type="button" class="button secondary model-action" @click="load">重新读取</button>
 
     <template v-if="settings">
       <form class="model-settings-form" autocomplete="off" @submit.prevent="save">
         <ModelSlotForm v-for="slot in slots" :key="slot.kind" v-model="drafts[slot.kind]"
-          :kind="slot.kind" :title="slot.title" :saved="settings[slot.kind]" :disabled="Boolean(operation)" />
+          :kind="slot.kind" :title="slot.title" :saved="settings[slot.kind]" :disabled="Boolean(operation)"
+          :restart-required="settings.restartRequired" />
         <p v-if="pending.reason" id="model-settings-validation" class="muted model-description" role="status">{{ pending.reason }}</p>
         <button type="submit" class="button primary model-action" :disabled="Boolean(operation) || !pending.patch"
           :aria-describedby="pending.reason ? 'model-settings-validation' : undefined">
@@ -180,4 +188,5 @@ onBeforeUnmount(() => {
 .model-balance { color: var(--accent); font-variant-numeric: tabular-nums; }
 .model-action { justify-self: start; }
 .model-restart { border: 1px solid #595074; border-radius: 8px; background: #272238; color: #e4d8ff; margin: 0; padding: 12px; line-height: 1.5; }
+.model-restart p { margin: 5px 0 0; }
 </style>

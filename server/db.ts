@@ -183,5 +183,9 @@ export async function migrate() {
       const series = await readFile(new URL('./model/drama-series.sql', import.meta.url), 'utf8')
       await client.query(series)
     })
+    await applyMigration(client, '038-script-text-generation', async () => {
+      const generation = await readFile(new URL('./model/script-text-generation.sql', import.meta.url), 'utf8')
+      await client.query(generation)
+    })
   })
 }

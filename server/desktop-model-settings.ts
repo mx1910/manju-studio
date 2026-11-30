@@ -5,10 +5,11 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { maxGenerationUnits } from '../shared/domain.ts'
 import type { DesktopModelDiscovery, DesktopModelKind, DesktopModelSettings, DesktopModelSettingsPatch, User } from '../shared/domain.ts'
+import { normalizeModelKeyInput } from '../shared/model-address.ts'
 import { imageModelActive, videoModelActive } from './agnes.ts'
 import { pool, transaction } from './db.ts'
 import { HttpError } from './http.ts'
-import { desktopModelEnvironmentEnabled, fetchModelCatalog, isModelIdentifier, isOfficialAgnesBaseUrl, normalizeModelBaseUrl } from './model-endpoint.ts'
+import { desktopModelEnvironmentEnabled, fetchModelCatalog, isModelIdentifier, isOfficialAgnesBaseUrl, ModelCatalogUnavailable, normalizeModelBaseUrl } from './model-endpoint.ts'
 import { textModelActive } from './text-model.ts'
 
 const settingNames = {
@@ -43,6 +44,7 @@ const slotNames = {
 const deepSeekBaseUrl = 'https://api.deepseek.com'
 const agnesBaseUrl = 'https://apihub.agnes-ai.com/v1'
 const agnesCatalog = {
+  text: [{ id: 'agnes-2.5-flash', label: 'Agnes 2.5 Flash' }],
   image: [{ id: 'agnes-image-2.5-flash', label: 'Agnes Image 2.5 Flash' }],
   video: [
     { id: 'agnes-video-2.5-flash', label: 'Agnes Video 2.5 Flash' },
@@ -52,7 +54,7 @@ const agnesCatalog = {
 const kindNames = { text: '文本', image: '图片', video: '视频' }
 const maxSettingsBytes = 65_536
 
-const key = z.string().trim().min(1).max(1024).regex(/^[\x21-\x7e]+$/u)
+const key = z.string().max(1032).transform(normalizeModelKeyInput).pipe(z.string().min(1).max(1024).regex(/^[\x21-\x7e]+$/u))
 const baseUrlInput = z.string().trim().max(2048).transform((value, context) => {
   const baseUrl = normalizeModelBaseUrl(value)
   if (baseUrl) return baseUrl
@@ -210,8 +212,10 @@ function effectiveSlot(settings: Settings, kind: DesktopModelKind) {
 
 async function readSlotKey(directory: string, slot: ReturnType<typeof effectiveSlot>) {
   if (!slot.keyFile) {
-    if (slot.key && !key.safeParse(slot.key).success) throw new HttpError(422, '本机模型密钥格式有误，请重新填写。')
-    return slot.key
+    if (!slot.key) return
+    const parsed = key.safeParse(slot.key)
+    if (!parsed.success) throw new HttpError(422, '本机模型密钥格式有误，请重新填写。')
+    return parsed.data
   }
   if (slot.key) throw new HttpError(422, '本机模型密钥存在重复配置，请重新填写。')
   try {
@@ -289,15 +293,18 @@ async function discoverModels(
   const saved = effectiveSlot(await readSettings(directory), kind)
   const credential = suppliedKey ?? (sameOrigin(saved.baseUrl, baseUrl) ? await readSlotKey(directory, saved) : undefined)
   if (!credential) throw new HttpError(422, '请填写这个服务地址对应的 API Key，再识别模型。')
-  const catalog = kind !== 'text' && isOfficialAgnesBaseUrl(baseUrl) ? agnesCatalog[kind] : undefined
+  const catalog = isOfficialAgnesBaseUrl(baseUrl) ? agnesCatalog[kind] : undefined
   try {
-    const models = await fetchModelCatalog(baseUrl, credential, kind)
-    const compatible = catalog ? models.filter(model => catalog.some(option => option.id === model.id)) : models
-    if (compatible.length || !catalog) return { models: compatible, source: 'remote' }
+    const result = await fetchModelCatalog(baseUrl, credential, kind)
+    const compatible = catalog && kind !== 'text'
+      ? result.models.filter(model => catalog.some(option => option.id === model.id)) : result.models
+    // The provider's successful list is authoritative for this key. A built-in
+    // list would give a misleading connection result if this key sees no models.
+    return { baseUrl: result.baseUrl, models: compatible, source: 'remote' }
   } catch (error) {
-    if (!catalog || !(error instanceof HttpError && error.status === 404)) throw error
+    if (!catalog || !(error instanceof ModelCatalogUnavailable)) throw error
   }
-  return { models: catalog, source: 'built-in' }
+  return { baseUrl, models: catalog, source: 'built-in' }
 }
 
 async function availableAllowance(userId: string) {

@@ -29,6 +29,12 @@ async function writeScripts(
        VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8)`,
       [projectId, version.sourceId, version.id, version.baseVersionId ?? null, version.kind, version.text, version.createdAt, index + 1],
     )
+    if (!legacy && version.generation) {
+      await client.query(`
+        INSERT INTO manju_domain.script_text_generation (project_id, episode_id, version_id, model_id, total_tokens)
+        VALUES ($1, $1, $2, $3, $4)
+      `, [projectId, version.id, version.generation.model, version.generation.totalTokens ?? null])
+    }
     for (const [sceneIndex, scene] of version.scenes.entries()) {
       if (scene.start < 0 || scene.end > version.text.length || version.text.slice(scene.start, scene.end) !== scene.text) {
         throw new Error('Script scene offsets do not match the original version text')
