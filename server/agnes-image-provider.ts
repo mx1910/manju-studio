@@ -37,6 +37,7 @@ const sizeLabels = { small: '小', medium: '中', large: '大' }
 
 function imagePrompt({ manifest, references }: ImageRequest): string {
   const { shot, source, assets, generation, stateSnapshot } = manifest
+  if (generation?.purpose === 'standalone') return source.text
   const names = new Map(assets.map(({ id, name }) => [id, name]))
   const locked = new Set(generation?.scope.lockedAssetIds)
   const world = stateSnapshot?.state

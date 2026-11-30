@@ -9,6 +9,13 @@ import { buildScriptVersion } from './script.ts'
 
 export type ProjectStarter = { mode: ProjectStarterMode; prompt: string; requestId: string }
 
+export async function readProjectStarter(client: PoolClient, projectId: string) {
+  const { rows } = await client.query<{ mode: ProjectStarterMode; shot_id: string | null }>(
+    'SELECT mode, shot_id FROM manju_domain.project_starters WHERE project_id = $1', [projectId],
+  )
+  return rows.at(0)
+}
+
 export async function reserveProjectStarter(client: PoolClient, accountId: string, starter: ProjectStarter) {
   const projectId = randomUUID()
   const shotId = starter.mode === 'agent' ? null : randomUUID()

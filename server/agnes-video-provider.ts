@@ -96,6 +96,7 @@ function checkedMediaUrl(value: string, projectId: string, { mediaId, sha256 }: 
 
 function videoPrompt(manifest: ShotManifest, referenceUrls: readonly ReferenceUrl[], hasFirstFrame: boolean): string {
   const { shot, assets, source, stateSnapshot } = manifest
+  if (manifest.generation?.purpose === 'standalone') return source.text
   const referenceNumbers = new Map(referenceUrls.map(({ mediaId }, index) => [mediaId, index + 1]))
   const assetNames = new Map(assets.map(({ id, name }) => [id, name]))
   const assetNotes = assets.map(({ id, type, name, version, direction, localChange, constraints, media }) => {

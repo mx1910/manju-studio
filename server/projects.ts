@@ -3,7 +3,7 @@ import { raw, Router } from 'express'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type {
-  Asset, AssetProfile, AssetType, AssetVersion, Project, ProjectStarterMode, ScriptMode, ScriptVersion,
+  Asset, AssetProfile, AssetType, AssetVersion, Project, ScriptMode, ScriptVersion,
   Shot, ShotAssetBinding, ShotManifest, SourceScript, User,
 } from '../shared/domain.ts'
 import { assetReferenceViewKinds, mediaStarterPromptLimit, outlineDuration, scriptDraftInputLimit } from '../shared/domain.ts'
@@ -20,7 +20,7 @@ import { HttpError } from './http.ts'
 import { findImage, MAX_ASSET_REFERENCES, MAX_MEDIA_SIZE, prepareImage, referenceImages, saveImage } from './media.ts'
 import { projectSummary, provisionProject } from './model/project-store.ts'
 import { readProjectExportActivity } from './project-export.ts'
-import { reserveProjectStarter, seedProjectStarter } from './project-starters.ts'
+import { readProjectStarter, reserveProjectStarter, seedProjectStarter } from './project-starters.ts'
 import type { ProjectStarter } from './project-starters.ts'
 import type { ProjectRow } from './model/project-store.ts'
 import { readProjectState } from './model/read-project.ts'
@@ -105,9 +105,7 @@ const assetInput = assetVersionInput.extend({
 
 async function project(client: PoolClient, row: ProjectRow, state?: ProjectState): Promise<Project> {
   const record = state ?? await readProjectState(client, row.id)
-  const { rows: [starter] } = await client.query<{ mode: ProjectStarterMode; shot_id: string | null }>(
-    'SELECT mode, shot_id FROM manju_domain.project_starters WHERE project_id = $1', [row.id],
-  )
+  const starter = await readProjectStarter(client, row.id)
   return {
     ...projectSummary({ ...row, is_short_film: Boolean(record.shortFilm), starter_mode: starter?.mode }),
     ...record,
@@ -832,7 +830,13 @@ projectRouter.post('/:id/shots/:shotId/manifests', async (req, res) => {
       assets: bindingDetails(record, effectiveBindings),
       ...(projectStyle ? { projectStyle } : {}),
     }
-    const manifest = await compileShotManifest(client, baseline, version, record.storyEvents ?? [], record.manifests, input)
+    const starter = input.kind && !input.useApprovedImage && !effectiveBindings.length && !shot.composition && !record.storyEvents?.length
+      && baseline.source.text === shot.description ? await readProjectStarter(client, baseline.projectId) : undefined
+    const standalone = starter?.mode === input.kind && starter?.shot_id === shot.id
+    const manifest = await compileShotManifest(client, baseline, version, record.storyEvents ?? [], record.manifests, {
+      ...input,
+      ...(standalone ? { purpose: 'standalone' } : {}),
+    })
     if (!manifest) return false
     record.manifests.push(manifest)
     return true

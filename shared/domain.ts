@@ -209,6 +209,7 @@ export interface ShotManifest {
   referenceMedia?: Array<{ mediaId: string; sha256: string; mime: ProjectMedia['mime']; size: number }>
   generation?: {
     kind: 'image' | 'video'
+    purpose?: 'standalone'
     parameters: { aspect: Shot['aspect']; durationSeconds: number; seed?: number }
     scope: { mode: 'full_shot'; shotId: string; lockedAssetIds: string[]; changeableAssetIds: string[] }
     sourceImage?: ShotVideoSource

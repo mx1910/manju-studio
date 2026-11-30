@@ -43,7 +43,7 @@ async function referenceMedia(client: PoolClient, baseline: Baseline): Promise<R
 
 export async function compileShotManifest(
   client: PoolClient, baseline: Baseline, version: ScriptVersion, events: StoryEvent[],
-  previous: ShotManifest[], input: ManifestCompileInput,
+  previous: ShotManifest[], input: ManifestCompileInput & { purpose?: 'standalone' },
 ): Promise<ShotManifest | null> {
   const { projectId, shot, source, assets } = baseline
   const sceneId = source.sceneId
@@ -74,6 +74,7 @@ export async function compileShotManifest(
     referenceMedia: await referenceMedia(client, baseline),
     generation: {
       kind: input.kind ?? 'image',
+      ...(input.purpose ? { purpose: input.purpose } : {}),
       parameters: {
         aspect: shot.aspect,
         durationSeconds: shot.seconds,
