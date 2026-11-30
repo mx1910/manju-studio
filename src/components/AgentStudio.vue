@@ -11,6 +11,7 @@ const emit = defineEmits<{
   revise: [input: { baseVersionId: string; text: string }]
   rewrite: []
   director: []
+  produceFilm: []
   settings: []
 }>()
 
@@ -38,8 +39,11 @@ const hasShots = computed(() => props.project.shots.some(shot => shot.scriptVers
     <ScriptDraftReview v-else :project="project" :busy="busy" :can-rewrite="Boolean(textModel)"
       @approve="emit('approve', $event)" @revise="emit('revise', $event)" @rewrite="emit('rewrite')" />
     <div v-if="ready" class="agent-actions">
-      <button class="button primary" type="button" :disabled="busy" @click="emit('director')">
-        <Clapperboard :size="16" aria-hidden="true" /> {{ hasShots ? '继续制作分镜' : '生成并打开分镜' }} <ArrowRight :size="16" aria-hidden="true" />
+      <button class="button" :class="project.shots.length ? 'primary' : 'secondary'" type="button" :disabled="busy" @click="emit('director')">
+        {{ hasShots ? '继续制作分镜' : '生成并打开分镜' }}
+      </button>
+      <button v-if="!project.shots.length" class="button primary" type="button" :disabled="busy" @click="emit('produceFilm')">
+        <Clapperboard :size="16" aria-hidden="true" /> 继续制作成片 <ArrowRight :size="16" aria-hidden="true" />
       </button>
     </div>
     <details v-if="project.source" class="agent-request" :open="!draft || undefined">

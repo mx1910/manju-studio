@@ -142,7 +142,7 @@ async function openStage(stage: ShortFilmStage) {
           <summary>{{ brief.sourceMode === 'import' ? '查看原始剧本' : '查看原始创意' }}</summary>
           <pre>{{ brief.sourceText }}</pre>
         </details>
-        <div v-if="!confirmed && textModel && !project.versions.length" class="film-proposal">
+        <div v-if="!confirmed && textModel" class="film-proposal">
           <label>让 AI 整理或修改需求
             <input v-model="proposalInstruction" maxlength="600" :disabled="busy"
               placeholder="例如，改成 30 秒横屏，保留原来的结局">
@@ -176,7 +176,7 @@ async function openStage(stage: ShortFilmStage) {
       </div>
     </section>
     <div v-if="project.versions.length" ref="reviewPanel" tabindex="-1">
-      <ScriptDraftReview :project="project" :busy="busy" :can-rewrite="Boolean(textModel && brief.sourceMode === 'idea')"
+      <ScriptDraftReview :project="project" :busy="busy" :can-rewrite="Boolean(confirmed && textModel && brief.sourceMode === 'idea')"
         @approve="emit('approve', $event)" @revise="emit('revise', $event)" @rewrite="emit('rewrite')" />
     </div>
     <ShortFilmProgress v-if="project.approvedScriptId" :project="project" :busy="busy" :production="production"

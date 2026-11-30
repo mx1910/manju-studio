@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, reactive, shallowRef, watch } from 'vue'
-import { Archive, ArchiveRestore, Boxes, Check, ChevronRight, Clapperboard, GitBranch, ListChecks, LockKeyhole, MapPin, Package, Palette, Plus, Shirt, UserRound } from '@lucide/vue'
+import { computed, nextTick, reactive, shallowRef, watch } from 'vue'
+import { Archive, ArchiveRestore, Boxes, Check, ChevronRight, Clapperboard, GitBranch, ListChecks, LockKeyhole, MapPin, Package, Palette, Plus, Shirt, Sparkles, UserRound } from '@lucide/vue'
 import type { AddAssetInput, AssetProfile, AssetReferenceUpgradeInput, AssetReferenceView, AssetRequirement, AssetType, AssetVersionInput, Project } from '../../shared/domain'
 import { assetProfileFields } from '../assetProfiles'
 import AssetMediaPicker from './AssetMediaPicker.vue'
 import AssetProfileEditor from './AssetProfileEditor.vue'
 import AssetReferenceGeneration from './AssetReferenceGeneration.vue'
+import AssetRevisionSuggestion from './AssetRevisionSuggestion.vue'
 
-const props = defineProps<{ project: Project; busy: boolean; refreshProject: () => Promise<void> }>()
+const props = defineProps<{ project: Project; busy: boolean; refreshProject: () => Promise<void>; textModel?: string }>()
 const emit = defineEmits<{
   addAsset: [input: AddAssetInput]
   addVersion: [input: { assetId: string } & AssetVersionInput]
@@ -38,6 +39,8 @@ const creating = shallowRef(false)
 const createMediaIds = shallowRef<string[]>([])
 const createProfile = shallowRef<AssetProfile>()
 const addingVersion = shallowRef(false)
+const useRevisionSuggestion = shallowRef(false)
+const descriptionField = shallowRef<HTMLTextAreaElement>()
 const newDescription = shallowRef('')
 const newMediaIds = shallowRef<string[]>([])
 const newProfile = shallowRef<AssetProfile>()
@@ -254,12 +257,19 @@ async function selectGeneratedVersion(id: string) {
   if (selectedAsset.value?.id === assetId && versions.value.some(version => version.id === id)) selectVersion(id)
 }
 
-function startVersion() {
+function startVersion(withSuggestion = false) {
   if (props.busy || !selectedAsset.value || selectedAsset.value.archivedAt) return
   newDescription.value = selectedVersion.value?.description ?? ''
   newMediaIds.value = [...(selectedVersion.value?.mediaIds ?? [])]
   newProfile.value = selectedVersion.value?.profile
+  useRevisionSuggestion.value = withSuggestion
   addingVersion.value = true
+}
+
+async function fillRevisionDescription(description: string) {
+  newDescription.value = description
+  await nextTick()
+  descriptionField.value?.focus()
 }
 
 function submitVersion() {
@@ -398,7 +408,9 @@ function toggleAssetArchive() {
             </div>
           </div>
           <div v-if="!addingVersion" class="actions">
-            <button v-if="!selectedAsset.archivedAt" class="button secondary" type="button" :disabled="busy" @click="startVersion">
+            <button v-if="selectedVersion && !selectedAsset.archivedAt && !project.archivedAt" class="button secondary" type="button"
+              :disabled="busy" @click="startVersion(true)"><Sparkles :size="16" aria-hidden="true" /> AI 修改</button>
+            <button v-if="!selectedAsset.archivedAt" class="button secondary" type="button" :disabled="busy" @click="startVersion()">
               <Plus :size="16" aria-hidden="true" /> 新增版本
             </button>
             <button class="button secondary" type="button" :disabled="busy || creating" @click="toggleAssetArchive">
@@ -424,8 +436,11 @@ function toggleAssetArchive() {
         </div>
 
         <form v-if="addingVersion" class="asset-form" @submit.prevent="submitVersion">
+          <AssetRevisionSuggestion v-if="useRevisionSuggestion && selectedVersion" :key="selectedVersion.id" :project-id="project.id"
+            :asset-id="selectedAsset.id" :version-id="selectedVersion.id" :version-number="versionById.get(selectedVersion.id)?.number ?? 1"
+            :text-model="textModel" :busy="busy" @apply="fillRevisionDescription" />
           <label class="field">新版本描述
-            <textarea v-model="newDescription" rows="6" maxlength="4000" :disabled="busy" required />
+            <textarea ref="descriptionField" v-model="newDescription" rows="6" maxlength="4000" :disabled="busy" required />
           </label>
           <AssetMediaPicker v-model="newMediaIds" :project-id="project.id" :media="project.media" :busy="busy" @upload="emit('uploadMedia', $event)" />
           <AssetProfileEditor v-model="newProfile" :type="selectedAsset.type" :media="project.media"

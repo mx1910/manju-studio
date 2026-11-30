@@ -19,6 +19,14 @@ export type ProjectStart = ProjectExample
   | { mode: 'import'; text: string }
   | { mode: 'import'; file: File }
 
+export function needsFilmBrief(project: Project | null) {
+  return Boolean(project?.shortFilm && !project.seriesEpisode && !project.shortFilm.confirmedAt && !project.shots.length)
+}
+
+function isFilmProductionPage(page?: StudioPage) {
+  return page === 'assets' || page === 'director' || page === 'episode-export'
+}
+
 export function useWorkspace() {
   const user = shallowRef<User | null>(null)
   const projects = shallowRef<ProjectSummary[]>([])
@@ -137,7 +145,8 @@ export function useWorkspace() {
       return
     }
     project.value = opened
-    page.value = opened.archivedAt ? 'overview' : (destination ?? projectLanding(opened))
+    page.value = opened.archivedAt ? 'overview' : needsFilmBrief(opened) && isFilmProductionPage(destination)
+      ? 'short-film' : (destination ?? projectLanding(opened))
   })
 
   function rememberSeries(current: DramaSeries) {
@@ -452,7 +461,7 @@ export function useWorkspace() {
 
   function navigate(destination: StudioPage) {
     if (project.value?.archivedAt && ['short-film', 'agent', 'media-generation', 'script', 'assets', 'director', 'tasks'].includes(destination)) return
-    page.value = destination
+    page.value = needsFilmBrief(project.value) && isFilmProductionPage(destination) ? 'short-film' : destination
     error.value = ''
     notice.value = ''
   }

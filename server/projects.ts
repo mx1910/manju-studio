@@ -9,6 +9,7 @@ import type {
 import { assetReferenceViewKinds, mediaStarterPromptLimit, outlineDuration, scriptDraftInputLimit } from '../shared/domain.ts'
 import { assetImageJobsRouter } from './asset-image-jobs.ts'
 import { generateAssetRequirements } from './asset-requirements.ts'
+import { assetRevisionSuggestionRouter } from './asset-revision-suggestion.ts'
 import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
 import { pool, transaction } from './db.ts'
 import { directorCanvasRouter } from './director-canvas.ts'
@@ -33,6 +34,7 @@ import { findScriptOriginal, MAX_SCRIPT_FILE_BYTES, saveScriptOriginal } from '.
 import { planScriptShots } from './script-shot-planning.ts'
 import { decideScriptSuggestion, generateScriptSuggestions } from './script-suggestions.ts'
 import { findShotPreview, saveShotPreview } from './shot-preview.ts'
+import { proposeShotRevision } from './shot-revision-suggestion.ts'
 import { shotCandidatesRouter } from './shot-candidates.ts'
 import { shotContinuityRouter } from './shot-continuity.ts'
 import { shotImagePlanRouter, shotVideoPlanRouter } from './shot-generation-plan.ts'
@@ -319,6 +321,7 @@ projectRouter.use('/:id/shots/:shotId/candidates', shotCandidatesRouter)
 projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
 projectRouter.use('/:id/shots/:shotId/video-plan', shotVideoPlanRouter)
 projectRouter.use('/:id/assets/:assetId/reference-images', assetImageJobsRouter)
+projectRouter.use('/:id/assets/:assetId/revision-suggestion', assetRevisionSuggestionRouter)
 projectRouter.use('/:id/videos', generatedVideoRouter)
 projectRouter.use('/:id/final-video', finalVideoRouter)
 projectRouter.use('/:id/generation/jobs', generationJobsRouter)
@@ -441,6 +444,22 @@ projectRouter.post('/:id/short-film/proposal', async (req, res) => {
   const { id: accountId } = res.locals.user as User
   await proposeShortFilm(id.data, accountId, revision, requestId, instruction)
   res.json(await readOwnedProject(id.data, accountId))
+})
+
+projectRouter.post('/:id/short-film/from-agent', async (req, res) => {
+  const { id: accountId } = res.locals.user as User
+  const id = req.params.id
+  res.json(await changeProject(id, accountId, async (record, client) => {
+    const starter = await readProjectStarter(client, id)
+    if (starter?.mode !== 'agent' || record.source?.mode !== 'idea') {
+      throw new HttpError(404, '这个作品没有可继续制作的 Agent 剧本。')
+    }
+    if (record.shortFilm) return false
+    if (!record.approvedScriptId) throw new HttpError(409, '请先确认正式剧本。')
+    if (record.shots.length) throw new HttpError(409, '这个作品已有分镜，可在分镜工作区继续制作。')
+    await saveShortFilmSeed(client, id, { sourceMode: 'idea', sourceText: record.source.text })
+    return true
+  }))
 })
 
 projectRouter.post('/:id/short-film/assets', async (req, res) => {
@@ -763,6 +782,9 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     if (versionId && versionId !== record.approvedScriptId) throw new HttpError(409, '正式剧本已切换，请刷新后重新生成分镜。')
     const version = findVersion(record, record.approvedScriptId)
     const current = record.shots.filter((shot) => shot.scriptVersionId === version.id && shot.origin !== 'manual')
+    if (record.shortFilm && !record.shortFilm.confirmedAt && !current.length) {
+      throw new HttpError(409, '请先确认短片需求，再生成分镜。')
+    }
     const legacyScenes = new Set(current.filter((shot) => !shot.sourceRange).map((shot) => shot.sceneId))
     const sourceKey = ({ sceneId, sourceRange }: { sceneId: string; sourceRange?: Shot['sourceRange'] }) =>
       `${sceneId}/${sourceRange?.start}/${sourceRange?.end}`
@@ -772,6 +794,7 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     const sceneBrief = record.shortFilm?.shotMode === 'scene' ? record.shortFilm : undefined
     const options = sceneBrief
       ? { mode: 'short-film' as const, targetSeconds: sceneBrief.durationSeconds, oneShotPerScene: true }
+      : brief && record.source?.mode === 'idea' ? { mode: 'short-film' as const, targetSeconds: brief.durationSeconds }
       : guidedOutline && version.kind === 'template' ? { mode: 'short-film' as const }
       : guidedOutline && version.generation && brief ? { mode: 'short-film' as const, targetSeconds: brief.durationSeconds }
         : undefined
@@ -797,11 +820,22 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
   }))
 })
 
+projectRouter.post('/:id/shots/:shotId/suggestion', async (req, res) => {
+  const params = z.object({ id: uuid, shotId: uuid }).safeParse(req.params)
+  if (!params.success) throw new HttpError(404, '找不到这个镜头。')
+  const { id: accountId } = res.locals.user as User
+  const result = await proposeShotRevision(params.data.id, accountId, params.data.shotId, req.body)
+  res.json(result)
+})
+
 projectRouter.post('/:id/shots', async (req, res) => {
   const { versionId, sceneId, title } = z.strictObject({ versionId: uuid, sceneId: uuid, title: shotTitle }).parse(req.body)
   const user = res.locals.user as User
   const result = await changeProject(req.params.id, user.id, async (record, client) => {
     if (record.approvedScriptId !== versionId) throw new HttpError(409, '请从当前正式剧本添加镜头。')
+    if (record.shortFilm && !record.shortFilm.confirmedAt && !record.shots.length) {
+      throw new HttpError(409, '请先确认短片需求，再添加镜头。')
+    }
     const version = findVersion(record, versionId)
     const scene = version.scenes.find((entry) => entry.id === sceneId)
     if (!scene) throw new HttpError(404, '找不到这个场次。')

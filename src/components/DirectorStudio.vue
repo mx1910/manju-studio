@@ -14,6 +14,7 @@ import DirectorImageRegionEditor from './director/DirectorImageRegionEditor.vue'
 import DirectorManifest from './director/DirectorManifest.vue'
 import DirectorPreview from './director/DirectorPreview.vue'
 import DirectorShotStrip from './director/DirectorShotStrip.vue'
+import DirectorShotRevisionSuggestion from './director/DirectorShotRevisionSuggestion.vue'
 import DirectorStoryState from './director/DirectorStoryState.vue'
 
 const DirectorCanvas = defineAsyncComponent(() => import('./director/DirectorCanvas.vue'))
@@ -23,6 +24,7 @@ const props = defineProps<{
   busy: boolean
   focusShotId?: string
   startInCanvas?: boolean
+  textModel?: string
   captureStorySnapshot: (input: StorySnapshotInput) => Promise<StorySnapshot>
 }>()
 const emit = defineEmits<{
@@ -372,6 +374,12 @@ function saveShot() {
   if (dirty.value) emit('updateShot', { shotId: shot.id, input: copyShotInput(input) })
 }
 
+function applyShotSuggestion(suggestion: Pick<UpdateShotInput, 'description' | 'composition'>) {
+  if (!draft.value || dirty.value || props.busy || selectedShot.value?.archivedAt) return
+  draft.value.description = suggestion.description
+  draft.value.composition = suggestion.composition
+}
+
 function compileManifest(input: ManifestCompileInput) {
   const shot = selectedShot.value
   if (shot && !shot.archivedAt && !dirty.value && !props.busy) emit('compileManifest', { shotId: shot.id, input })
@@ -610,6 +618,10 @@ function toggleShotArchive() {
             </div>
             <label>镜头内容<textarea v-model="draft.description" rows="3" maxlength="4000" required /></label>
             <label>构图与运镜<textarea v-model="draft.composition" rows="2" maxlength="4000" placeholder="例如，中景固定机位，人物从画面左侧入场" /></label>
+
+            <DirectorShotRevisionSuggestion v-if="textModel && shotSource && !selectedShot.archivedAt && !project.archivedAt"
+              :key="selectedShot.id" :project-id="project.id" :shot-id="selectedShot.id" :revision="project.revision"
+              :model="textModel" :dirty="dirty" @apply="applyShotSuggestion" />
 
             <section class="bindings" aria-labelledby="bindings-heading">
               <h3 id="bindings-heading"><Layers3 :size="17" aria-hidden="true" /> 绑定资产</h3>
