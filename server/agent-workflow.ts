@@ -93,7 +93,10 @@ async function lockRun(client: PoolClient, run: WorkflowRun) {
   if (!rowCount) throw new HttpError(404, '找不到这个剧本任务。')
 }
 
-export async function claimWorkflowStep(run: WorkflowRun): Promise<StepClaim | null> {
+export async function claimWorkflowStep(
+  run: WorkflowRun,
+  extendedLease?: { step: string; seconds: number },
+): Promise<StepClaim | null> {
   return transaction(async (client) => {
     await lockRun(client, run)
     const keys = [run.projectId, run.runId]
@@ -137,10 +140,11 @@ export async function claimWorkflowStep(run: WorkflowRun): Promise<StepClaim | n
     }
     const number = (previous?.number ?? 0) + 1
     const token = randomUUID()
+    const leaseSeconds = extendedLease?.step === task.step_key ? extendedLease.seconds : 30
     await client.query(`
       INSERT INTO manju_domain.agent_attempts (project_id, run_id, task_id, number, state, lease_token, lease_expires_at)
-      VALUES ($1, $2, $3, $4, 'running', $5, clock_timestamp() + interval '30 seconds')
-    `, [...scope, number, token])
+      VALUES ($1, $2, $3, $4, 'running', $5, clock_timestamp() + make_interval(secs => $6))
+    `, [...scope, number, token, leaseSeconds])
     await client.query(`
       UPDATE manju_domain.agent_tasks SET state = 'running' WHERE (project_id, run_id, id) = ($1, $2, $3)
     `, scope)

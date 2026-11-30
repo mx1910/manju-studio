@@ -47,7 +47,7 @@ shortFilmScriptRevisionRouter.post('/', async (req, res) => {
     { role: 'user', content: JSON.stringify({
       durationSeconds: brief.durationSeconds, aspect: brief.aspect, visualStyle: brief.visualStyle, script: version.text, instruction,
     }) },
-  ])
+  ], 'script')
   checkProviderDraft(response.text, brief)
   res.json({ baseVersionId, text: response.text, generation: response.generation })
 })

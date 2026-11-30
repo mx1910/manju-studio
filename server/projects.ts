@@ -820,9 +820,6 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     // A planned outline scene keeps its original cuts when the duration rules change.
     const plannedScenes = new Set(current.filter((shot) => guidedOutline || !shot.sourceRange).map((shot) => shot.sceneId))
     if (guidedOutline && version.scenes.every(scene => plannedScenes.has(scene.id))) return false
-    const sourceKey = ({ sceneId, sourceRange }: { sceneId: string; sourceRange?: Shot['sourceRange'] }) =>
-      `${sceneId}/${sourceRange?.start}/${sourceRange?.end}`
-    const covered = new Set(current.map(sourceKey))
     const brief = record.shortFilm?.confirmedAt ? record.shortFilm : undefined
     const sceneBrief = record.shortFilm?.shotMode === 'scene' ? record.shortFilm : undefined
     const targetSeconds = sceneBrief?.durationSeconds
@@ -830,8 +827,10 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     const options = targetSeconds !== undefined || (guidedOutline && version.kind === 'template')
       ? { mode: 'short-film' as const, targetSeconds, oneShotPerScene: Boolean(sceneBrief), preferSceneTimings: guidedOutline }
       : undefined
-    const pending = planScriptShots(version, options)
-      .filter((shot) => !plannedScenes.has(shot.sceneId) && !covered.has(sourceKey(shot)))
+    // Earlier releases may already have cut the same passage at different offsets.
+    const pending = planScriptShots(version, options).filter(draft => !plannedScenes.has(draft.sceneId)
+      && !current.some(shot => shot.sceneId === draft.sceneId && shot.sourceRange
+        && draft.sourceRange.start < shot.sourceRange.end && shot.sourceRange.start < draft.sourceRange.end))
     if (!pending.length) return false
 
     const initialBindings = record.shortFilm ? shortFilmSceneBindings(record, version.id, maxShotBindings) : undefined

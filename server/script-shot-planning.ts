@@ -1,7 +1,7 @@
 import type { ScriptScene, ScriptVersion } from '../shared/domain.ts'
 import { shortFilmDuration } from '../shared/domain.ts'
 import { HttpError } from './http.ts'
-import { classifyScriptLine } from './script.ts'
+import { classifyScriptLine, inlineShotHeader } from './script.ts'
 
 type SourceRange = { start: number; end: number }
 type ShotPlan = { sceneId: string; sourceRange: SourceRange; title: string; description: string; seconds: number }
@@ -11,7 +11,7 @@ type ScenePlan = { scene: ScriptScene; lines: ScriptLine[]; shots: ShotMarker[];
 
 const maxShotSeconds = 120
 export const shortFilmShotLimits = { minSeconds: 4, maxSeconds: 12, maxCount: 20 } as const
-const shotPrefix = /^镜头[ \t]*[：:]/u
+const shotPrefix = /^镜头[ \t]*(?:[：:]|[0-9]+[ \t]*[（(])/u
 const shotMarker = /^镜头：[ \t]*(\d{1,3})｜[ \t]*(\d{1,3})秒$/u
 const timePrefix = /^时间[ \t]*[：:][ \t]*预计/u
 export const shortFilmSceneTimeMarker = /^时间：[ \t]*预计[ \t]*(\d{1,3})[ \t]*秒$/u
@@ -89,12 +89,19 @@ function planAnnotatedScenes(version: ScriptVersion) {
     if (line.reference) continue
 
     if (shotPrefix.test(line.text)) {
-      const match = shotMarker.exec(line.text)
+      const inline = inlineShotHeader.exec(line.text)
+      const match = inline ?? shotMarker.exec(line.text)
       const number = Number(match?.[1])
       const seconds = Number(match?.[2])
       markerNumber++
-      if (!match || number !== markerNumber || seconds < 1 || seconds > maxShotSeconds) markersValid = false
-      else current.shots.push({ number, seconds, start: line.start, end: line.end })
+      // Inline directions may restart numbering at each scene. Keep the numbering consistent within a scene.
+      const expectedNumber = inline && current.shots.length ? current.shots.at(-1)!.number + 1 : markerNumber
+      if (!match || (number !== expectedNumber && !(inline && !current.shots.length && number === 1))
+        || seconds < 1 || seconds > maxShotSeconds) markersValid = false
+      else {
+        const end = inline ? version.text.indexOf(line.text, line.start) + inline[0].length : line.end
+        current.shots.push({ number, seconds, start: line.start, end })
+      }
     }
     if (timePrefix.test(line.text)) {
       const seconds = Number(shortFilmSceneTimeMarker.exec(line.text)?.[1])
@@ -243,19 +250,32 @@ export function planScriptShots(version: ScriptVersion, options?: {
       plan, version.text, sceneTimes?.[index] ?? Math.floor(total / count) + Number(index < total % count), 1,
     ))
   }
-  if (options?.mode === 'short-film') return planShortFilmShots(plans, version.text, options.targetSeconds, sceneTimes)
+  if (options?.mode === 'short-film') {
+    const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
+    const completeAnnotations = markersValid && sceneTimes && plans.every(({ shots }, index) =>
+      shots.every(shot => shot.seconds >= minSeconds && shot.seconds <= maxSeconds)
+      && shots.reduce((total, shot) => total + shot.seconds, 0) === sceneTimes[index])
+    if (completeAnnotations && plans.reduce((count, plan) => count + plan.shots.length, 0) <= maxCount) {
+      return plans.flatMap(plan => annotatedShots(plan, version.text))
+    }
+    return planShortFilmShots(plans, version.text, options.targetSeconds, sceneTimes)
+  }
   const fallback = Math.max(1, Math.round(60 / plans.length))
   return plans.flatMap((plan) => {
     const { scene, shots, times } = plan
     if (markersValid && shots.length) {
-      return shots.map((marker, index) => makeShot(
-        scene, version.text, { start: marker.start, end: shots[index + 1]?.start ?? scene.end },
-        marker.seconds, marker.number, marker.end,
-      ))
+      return annotatedShots(plan, version.text)
     }
 
     // Invalid or ambiguous annotations retain the existing one-shot-per-scene behavior.
     const seconds = times.length === 1 && times[0] > 0 ? times[0] : fallback
     return planSceneShots(plan, version.text, seconds, Math.ceil(seconds / maxShotSeconds))
   })
+}
+
+function annotatedShots({ shots, scene }: ScenePlan, text: string) {
+  return shots.map((marker, index) => makeShot(
+    scene, text, { start: marker.start, end: shots[index + 1]?.start ?? scene.end },
+    marker.seconds, marker.number, marker.end,
+  ))
 }

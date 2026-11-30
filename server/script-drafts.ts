@@ -15,7 +15,7 @@ import { draftOutline, outlinePlanSchema, planOutline, reviewOutline } from './o
 import { checkProviderDraft } from './provider-script-review.ts'
 import { buildScriptVersion, MAX_SCRIPT_LENGTH } from './script.ts'
 import { ensureShortFilmBriefConfirmed, readShortFilmBrief } from './short-film.ts'
-import { expandWithTextModel, textModelActive, TextModelError, type ShortFilmScriptTiming } from './text-model.ts'
+import { expandWithTextModel, scriptModelTimeoutMs, textModelActive, TextModelError, type ShortFilmScriptTiming } from './text-model.ts'
 
 type DraftMode = 'idea' | 'outline'
 interface DraftFlow {
@@ -223,7 +223,7 @@ async function publishDraft(client: PoolClient, run: DraftRun, proposal: Proposa
 export async function generateScriptDraft(projectId: string, accountId: string, mode: DraftMode, input?: DraftRequest) {
   const run = await transaction(client => prepareDraft(client, projectId, accountId, mode, input))
   for (let index = 0; index < 3; index++) {
-    const claim = await claimWorkflowStep(run)
+    const claim = await claimWorkflowStep(run, run.writerSource === 'provider' ? modelWriterLease(run) : undefined)
     if (!claim) break
     let artifact: DraftArtifact
     try {
@@ -246,6 +246,11 @@ export async function generateScriptDraft(projectId: string, accountId: string, 
     [run.projectId, run.runId],
   )
   if (!rowCount) throw new HttpError(409, '草稿仍在生成，请稍后继续。')
+}
+
+function modelWriterLease(run: { workflowKey: string }) {
+  // Keep the writer exclusively claimed until its HTTP deadline and the result transaction finish.
+  return { step: `${run.workflowKey}.draft`, seconds: scriptModelTimeoutMs / 1000 + 30 }
 }
 
 export async function rewriteScriptWithModel(projectId: string, accountId: string, baseVersionId: string, requestId: string) {
@@ -293,7 +298,7 @@ export async function rewriteScriptWithModel(projectId: string, accountId: strin
   })
   if (!prepared) return
   const { run, source, shortFilm } = prepared
-  const claim = await claimWorkflowStep(run)
+  const claim = await claimWorkflowStep(run, modelWriterLease(run))
   if (!claim) {
     const written = await pool.query('SELECT 1 FROM manju_domain.script_model_rewrite_results WHERE project_id = $1 AND run_id = $2', [projectId, run.runId])
     if (written.rowCount) return

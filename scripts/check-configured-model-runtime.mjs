@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const mode = process.argv[2]
-const modes = ['desktop', 'server', 'native-desktop', 'native-image-21', 'disabled']
+const modes = ['desktop', 'server', 'native-desktop', 'native-image-21', 'agnes-text-cn', 'agnes-pro-cn', 'disabled']
 if (!mode) {
   for (const test of modes) {
     const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), test], { stdio: 'inherit' })
@@ -21,6 +21,9 @@ for (const name of Object.keys(process.env)) {
 // Imports construct a lazy pool. No database or external model calls are made.
 process.env.MANJU_DATABASE_URL = 'postgresql://localhost:5432/model-runtime-fixture'
 const nativeImage21 = mode === 'native-image-21'
+const agnesPro = mode === 'agnes-pro-cn'
+const agnesText = mode === 'agnes-text-cn' || agnesPro
+const agnesTextModel = agnesPro ? 'agnes-3.0-pro' : 'agnes-2.5-flash'
 const nativeDesktop = mode === 'native-desktop' || nativeImage21
 const native = mode === 'server' || nativeDesktop
 const desktop = mode !== 'server'
@@ -32,9 +35,9 @@ if (desktop) Object.assign(process.env, {
   MANJU_HOST: '127.0.0.1',
 })
 Object.assign(process.env, {
-  MANJU_TEXT_BASE_URL: nativeDesktop ? 'https://api.deepseek.com' : 'http://127.0.0.1:9021/text/v1',
+  MANJU_TEXT_BASE_URL: agnesText ? 'https://apihub.agnes-ai.cn/v1' : nativeDesktop ? 'https://api.deepseek.com' : 'http://127.0.0.1:9021/text/v1',
   MANJU_TEXT_KEY: mode === 'disabled' ? '' : 'fixture-text',
-  MANJU_TEXT_MODEL: nativeDesktop ? 'deepseek-flash' : 'fixture-chat',
+  MANJU_TEXT_MODEL: agnesText ? agnesTextModel : nativeDesktop ? 'deepseek-flash' : 'fixture-chat',
   MANJU_IMAGE_BASE_URL: nativeDesktop ? nativeImageOrigin : 'http://127.0.0.1:9022/image/v1',
   MANJU_IMAGE_KEY: mode === 'disabled' ? '' : 'fixture-image',
   MANJU_IMAGE_MODEL: nativeDesktop ? nativeImageId : 'fixture-image',
@@ -49,7 +52,7 @@ if (mode === 'server' || mode === 'disabled') Object.assign(process.env, {
   MANJU_AGNES_API_KEY: 'fixture-legacy-media',
 })
 
-const { expandWithTextModel, TextModelError, textModelActive } = await import('../server/text-model.ts')
+const { expandWithTextModel, requestTextCompletion, TextModelError, textModelActive } = await import('../server/text-model.ts')
 const { agnesImageCatalog, AgnesOutputError, imageModelConfig, videoModelConfigs, isAgnesSubmissionRefused } = await import('../server/agnes.ts')
 const { generateAgnesAssetImage, generateAgnesImage } = await import('../server/agnes-image-provider.ts')
 const { imageModelOptions } = await import('../server/image-provider.ts')
@@ -76,15 +79,44 @@ globalThis.fetch = async (value, init) => {
   return item.response instanceof Response ? item.response : Response.json(item.response)
 }
 
+const textUrl = agnesText ? 'https://apihub.agnes-ai.cn/v1/chat/completions'
+  : native ? 'https://api.deepseek.com/chat/completions' : 'http://127.0.0.1:9021/text/v1/chat/completions'
+const textModel = agnesText ? agnesTextModel : native ? 'deepseek-flash' : 'fixture-chat'
+const textKey = mode === 'server' ? 'fixture-legacy-text' : 'fixture-text'
+const normalText = { choices: [{ finish_reason: 'stop', message: { content: '第1场：场景' } }] }
 expected.push({
-  url: native ? 'https://api.deepseek.com/chat/completions' : 'http://127.0.0.1:9021/text/v1/chat/completions',
-  key: mode === 'server' ? 'fixture-legacy-text' : 'fixture-text',
-  body: body => assert.equal(body.model, native ? 'deepseek-flash' : 'fixture-chat'),
-  response: { choices: [{ finish_reason: 'stop', message: { content: '第1场：场景' } }] },
+  url: textUrl, key: textKey, response: normalText,
+  body: body => {
+    assert.equal(body.model, textModel)
+    assert.equal(body.max_tokens, native || agnesText ? 8192 : 3000)
+    assert.equal(body.max_completion_tokens, undefined)
+    assert.deepEqual(body.chat_template_kwargs, agnesPro ? { enable_thinking: false } : undefined)
+  },
 })
 assert.deepEqual(await expandWithTextModel('idea', '一段脚本'), {
-  text: '第1场：场景', generation: { source: 'provider', model: native ? 'deepseek-flash' : 'fixture-chat' },
+  text: '第1场：场景', generation: { source: 'provider', model: textModel },
 })
+expected.push({ url: textUrl, key: textKey, response: normalText, body: body => {
+  assert.equal(body.max_tokens, 3000)
+  assert.equal(body.chat_template_kwargs, undefined)
+} })
+await requestTextCompletion([{ role: 'user', content: '整理需求卡' }])
+expected.push({
+  url: textUrl, key: textKey,
+  response: { choices: [{ finish_reason: 'stop', message: { content: '', reasoning_content: 'private fixture thought' } }] },
+})
+await assert.rejects(expandWithTextModel('idea', '一段脚本'), error => error instanceof TextModelError
+  && error.status === 502 && /正文/u.test(error.message) && !error.message.includes('private fixture thought'))
+if (agnesPro) {
+  expected.push({
+    url: textUrl, key: textKey, response: {
+      choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'private fixture thought' } }],
+      usage: { completion_tokens: 8192, total_tokens: 8450 },
+    },
+  })
+  await assert.rejects(expandWithTextModel('outline', '36 秒短片'), error => error instanceof TextModelError
+    && error.status === 502 && /输出上限/u.test(error.message))
+}
 const [video] = videoModelConfigs
 assert.equal(videoModelConfigs.length, 1)
 assert.deepEqual(agnesImageCatalog.map(({ id }) => id), ['agnes-image-2.5-flash', 'agnes-image-2.1-flash'])

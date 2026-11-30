@@ -25,6 +25,7 @@ const segmentLabel = /^([\p{L}\p{N}·・_][\p{L}\p{N}·・_.'’ \-]{0,23})[ \t]
 const narrationLabels = /^(?:旁白|画外音|解说|叙述|narrator|narration|voice[ -]?over|v\.?[ \t]*o\.?)$/iu
 const actionLabels = /^(?:动作|行动|场景动作|场景描述|画面|舞台指示|action|description|stage directions?)$/iu
 const additionalMetadataLabels = /^(?:剧名|片名|标题|作者|天气|title|author|weather|notes?)$/iu
+export const inlineShotHeader = /^镜头[ \t]*([0-9]{1,3})[ \t]*[（(][ \t]*([0-9]{1,3})[ \t]*秒[ \t]*[）)][ \t]*[：:][ \t]*/u
 
 function sceneHeading(line: string) {
   const title = line.trim().replace(/^#{1,6}[ \t]+/u, '')
@@ -80,6 +81,9 @@ export function parseScenes(text: string): ScriptScene[] {
 export function classifyScriptLine(line: string): Pick<ScriptSegment, 'kind' | 'speaker'> | null {
   const content = line.trimStart()
   if (!content || sceneHeading(content)) return null
+
+  const shot = inlineShotHeader.exec(content)
+  if (shot) return /[\p{L}\p{N}]/u.test(content.slice(shot[0].length)) ? { kind: 'action' } : null
 
   const label = segmentLabel.exec(content)
   if (!label) return { kind: 'action' }

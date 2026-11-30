@@ -3,12 +3,13 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 
 const checks = [
   'account-boundaries', 'agent-tools', 'audit-events',
-  'script-original', 'script-analysis', 'idea-workflow', 'outline-workflow', 'short-film-workflow', 'script-suggestions', 'script-storyboard',
+  'script-original', 'script-analysis', 'idea-workflow', 'outline-workflow', 'short-film-workflow', 'short-film-model-draft', 'script-suggestions', 'script-storyboard',
   'asset-requirements', 'asset-profiles', 'asset-version-locks', 'asset-impacts', 'asset-image-worker',
   'three-shots', 'shot-management', 'shot-asset-bindings', 'shot-blocking', 'world-state',
   'director-canvas', 'shot-continuity', 'shot-manifest', 'generation-jobs',
@@ -44,7 +45,8 @@ function freePort() {
 }
 
 function launch(args, env, showOutput) {
-  const child = spawn(process.execPath, args, { cwd: root, env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })
+  const stdin = env.MANJU_DESKTOP_CONTROL === '1' ? 'pipe' : 'ignore'
+  const child = spawn(process.execPath, args, { cwd: root, env, windowsHide: true, shell: false, stdio: [stdin, 'pipe', 'pipe'] })
   const finished = new Promise(resolve => {
     child.once('error', () => resolve({ code: null }))
     child.once('close', code => resolve({ code }))
@@ -118,6 +120,15 @@ async function runCheck(name, admin) {
     MANJU_MEDIA_STORAGE: 'postgres',
   })
   const processes = {}
+  if (name === 'short-film-model-draft') {
+    let modelPort = await freePort()
+    while (modelPort === port) modelPort = await freePort()
+    Object.assign(env, {
+      MANJU_DESKTOP_CONTROL: '1', MANJU_DESKTOP_SETTINGS_DIR: tmpdir(),
+      MANJU_TEXT_BASE_URL: `http://127.0.0.1:${modelPort}/v1`,
+      MANJU_TEXT_KEY: 'film-regression-fixture', MANJU_TEXT_MODEL: 'gpt-5-fixture',
+    })
+  }
   const timeout = AbortSignal.any([cancellation.signal, AbortSignal.timeout(name === 'shot-manifest' ? 300_000 : 180_000)])
   const killCheck = () => processes.check?.child.kill()
   await admin.query(`CREATE DATABASE "${database}" TEMPLATE template0`)
