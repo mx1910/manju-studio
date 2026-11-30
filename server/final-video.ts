@@ -51,7 +51,9 @@ async function readExportPlan(projectId: string, accountId: string) {
       WHERE (current.project_id, current.episode_id, current.kind) = ($1, $1, 'video')
         AND current.shot_id = ANY($2::uuid[]) AND manifest.script_version_id = $3
         AND media.mime_type = 'video/mp4' AND media.size_bytes BETWEEN 16 AND $4
-    `, [projectId, shots.map(({ id }) => id), state.approvedScriptId, maxGeneratedVideoBytes])
+        AND ($5::uuid[] IS NULL OR manifest.shot_revision_id = ANY($5))
+    `, [projectId, shots.map(({ id }) => id), state.approvedScriptId, maxGeneratedVideoBytes,
+      state.shotRevisionIds ? Object.values(state.shotRevisionIds) : null])
     const selected = new Map(rows.map((row) => [row.shot_id, row]))
     const durationSeconds = shots.reduce((total, shot) => total + shot.seconds, 0)
     const aspect = shots[0]?.aspect ?? null

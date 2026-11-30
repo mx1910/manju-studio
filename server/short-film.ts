@@ -52,8 +52,16 @@ export async function saveShortFilmSeed(client: PoolClient, projectId: string, s
 export async function readShortFilmBrief(client: PoolClient, projectId: string): Promise<ShortFilmBrief | undefined> {
   const { rows: [row] } = await client.query<Omit<ShortFilmBrief, 'confirmedAt' | 'referenceMediaId'> & { confirmed_at: Date | null; reference_media_id: string | null }>(`
     SELECT source_mode AS "sourceMode", source_text AS "sourceText", synopsis, duration_seconds AS "durationSeconds",
-           aspect, visual_style AS "visualStyle", shot_mode AS "shotMode", reference_media_id, confirmed_at
-    FROM manju_domain.short_film_briefs WHERE project_id = $1
+           aspect, visual_style AS "visualStyle", shot_mode AS "shotMode", reference_media_id, confirmed_at,
+           ARRAY(
+             SELECT checkpoint.stage
+             FROM manju_domain.short_film_checkpoints checkpoint
+             JOIN manju_domain.episode_script_selections selected USING (project_id, episode_id, script_version_id)
+             WHERE checkpoint.project_id = brief.project_id AND checkpoint.episode_id = brief.project_id
+               AND checkpoint.confirmed_at >= brief.confirmed_at
+             ORDER BY checkpoint.confirmed_at, checkpoint.stage
+           ) AS "confirmedStages"
+    FROM manju_domain.short_film_briefs brief WHERE project_id = $1
   `, [projectId])
   if (!row) return undefined
   const { confirmed_at, reference_media_id, ...brief } = row

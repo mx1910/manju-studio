@@ -2,17 +2,19 @@ import { onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { CanvasProductionItem, Project } from '../shared/domain'
 import { ApiError, api } from './api'
 
-export function useCanvasProduction(project: () => Pick<Project, 'id' | 'approvedScriptId' | 'revision'>) {
+export function useCanvasProduction(project: () => Pick<Project, 'id' | 'approvedScriptId' | 'revision' | 'shotRevisionIds'>, preserveOnRefresh = false) {
   const production = shallowRef<CanvasProductionItem[]>()
   const productionError = shallowRef('')
   let pending: AbortController | undefined
+  let loadedScope: string | undefined
 
   async function refreshProduction() {
     pending?.abort()
     pending = undefined
-    production.value = undefined
     productionError.value = ''
-    const { id, approvedScriptId: versionId } = project()
+    const { id, approvedScriptId: versionId, shotRevisionIds } = project()
+    const scope = versionId ? JSON.stringify([id, versionId, shotRevisionIds]) : undefined
+    if (!preserveOnRefresh || loadedScope !== scope) production.value = undefined
     if (!versionId) return
 
     const request = new AbortController()
@@ -24,6 +26,7 @@ export function useCanvasProduction(project: () => Pick<Project, 'id' | 'approve
       )
       if (pending !== request) return
       if (result.versionId !== versionId) throw new ApiError(409, '制作数据与当前剧本版本不一致。')
+      loadedScope = scope
       production.value = result.items
     } catch (cause) {
       if (pending === request && !request.signal.aborted) {

@@ -66,6 +66,7 @@ interface MediaRow {
 
 interface ShotRow {
   id: string
+  revision_id: string
   script_version_id: string
   scene_id: string
   source_start: number | null
@@ -216,7 +217,7 @@ export async function readProjectState(client: PoolClient, projectId: string): P
     ORDER BY media.ordinal, media.id`, params)
 
   const { rows: shotRows } = await client.query<ShotRow>(`
-    SELECT s.id, s.origin, s.archived_at, latest.script_version_id, latest.scene_id, latest.source_start, latest.source_end, latest.title, latest.description,
+     SELECT s.id, latest.id AS revision_id, s.origin, s.archived_at, latest.script_version_id, latest.scene_id, latest.source_start, latest.source_end, latest.title, latest.description,
            latest.composition, latest.duration_ms, latest.aspect,
            COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
                        'assetId', b.asset_id, 'versionId', b.asset_version_id, 'direction', b.direction, 'localChange', b.local_change,
@@ -266,7 +267,10 @@ export async function readProjectState(client: PoolClient, projectId: string): P
   const versionsByAsset = groupBy(assetVersionRows, (row) => row.asset_id)
 
   return {
-    ...(shortFilm ? { shortFilm } : {}),
+     ...(shortFilm ? {
+       shortFilm,
+       shotRevisionIds: Object.fromEntries(shotRows.filter(row => !row.archived_at).map(row => [row.id, row.revision_id])),
+     } : {}),
     ...(defaultStyle ? { defaultStyle } : {}),
     ...(storyEvents.length ? { storyEvents } : {}),
     source: origin ? {

@@ -4,8 +4,15 @@ import { Image as ImageIcon, Video as VideoIcon } from '@lucide/vue'
 import type { AssetReferenceView, AssetType, GenerationJob, ShotImagePlan, ShotManifest, ShotVideoPlan } from '../../../shared/domain.js'
 import { ApiError, api, json } from '../../api'
 
-const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind']; busy: boolean; archived: boolean; autoCheck?: boolean }>()
-const emit = defineEmits<{ resultReady: []; usageChanged: [] }>()
+const props = defineProps<{
+  manifest: ShotManifest
+  kind: GenerationJob['kind']
+  busy: boolean
+  archived: boolean
+  autoCheck?: boolean
+  guided?: boolean
+}>()
+const emit = defineEmits<{ resultReady: []; usageChanged: []; busyChange: [busy: boolean] }>()
 const plan = shallowRef<ShotImagePlan | ShotVideoPlan>()
 const checking = shallowRef(false)
 const submitting = shallowRef(false)
@@ -28,9 +35,20 @@ watch([() => latestJob.value?.id, () => latestJob.value?.state], ([id]) => {
   if (id) emit('usageChanged')
 })
 const availableUnits = computed(() => plan.value ? BigInt(plan.value.availableUnits) : null)
+const models = computed(() => (plan.value?.models ?? []).filter(model => !props.guided || model.providerId !== 'local'))
 const sourceImage = computed(() => plan.value && 'durationSeconds' in plan.value ? plan.value.sourceImage : undefined)
+const latestResult = computed(() => jobResult(latestJob.value))
 const loadingJob = shallowRef(false)
 const jobError = shallowRef('')
+const checkedExistingJob = shallowRef(false)
+const requiresNewQuote = computed(() => props.guided && latestJob.value?.state === 'succeeded' && !latestResult.value?.localPlaceholder)
+const guidedConfirmationLocked = computed(() => {
+  if (!props.guided) return false
+  const previous = latestJob.value
+  return !checkedExistingJob.value || loadingJob.value || Boolean(previous && (isActiveJob(previous)
+    || (requiresNewQuote.value && retrySourceJobId.value !== previous.id)))
+})
+watch([submitting, jobAction], ([placing, updating]) => emit('busyChange', placing || Boolean(updating)))
 const jobStates: Record<GenerationJob['state'], string> = {
   queued: '排队中',
   running: '生成中',
@@ -48,7 +66,6 @@ const failureMessage = computed(() => {
   const job = latestJob.value
   return job?.state === 'failed' && job.failureCode ? failureMessages[job.failureCode] : undefined
 })
-const latestResult = computed(() => kind === 'image' ? latestJob.value?.imageResult : latestJob.value?.videoResult)
 watch(() => latestResult.value?.mediaId, (mediaId) => {
   if (mediaId) emit('resultReady')
 })
@@ -83,11 +100,20 @@ watch(() => props.busy, busy => {
 onBeforeUnmount(() => {
   request.abort()
   clearTimeout(pollTimer)
+  emit('busyChange', false)
 })
 
 function belongsToManifest(job: GenerationJob) {
   return job.projectId === projectId && job.shotId === shot.id && job.manifestId === id && job.kind === kind
     && (!episodeId || job.episodeId === episodeId)
+}
+
+function jobResult(job: GenerationJob | undefined) {
+  return kind === 'image' ? job?.imageResult : job?.videoResult
+}
+
+function isActiveJob(job: GenerationJob) {
+  return job.state === 'queued' || job.state === 'running' || job.state === 'uncertain'
 }
 
 async function requestJob<T>(url: string, options?: RequestInit) {
@@ -142,13 +168,18 @@ async function pollJob() {
 async function loadLatestJob() {
   if (loadingJob.value || submitting.value || jobAction.value || request.signal.aborted) return
   loadingJob.value = true
+  checkedExistingJob.value = false
   clearTimeout(pollTimer)
   const version = ++jobRequestVersion
   const query = new URLSearchParams({ shotId: shot.id, manifestId: id, kind })
   try {
     const jobs = await requestJob<GenerationJob[]>(`${jobsPath}?${query}`)
     if (version !== jobRequestVersion || request.signal.aborted) return
-    latestJob.value = jobs.find(belongsToManifest)
+    const matching = jobs.filter(belongsToManifest)
+    latestJob.value = props.guided
+      ? matching.find(isActiveJob) ?? matching.find(job => !jobResult(job)?.localPlaceholder) ?? matching[0]
+      : matching[0]
+    checkedExistingJob.value = true
     jobError.value = ''
     pollingStartedAt = Date.now()
   } catch {
@@ -232,9 +263,14 @@ function checkRetryPlan() {
   if (job && (job.state === 'failed' || job.state === 'cancelled')) void checkPlan(job.id)
 }
 
+function checkCurrentPlan() {
+  const previous = latestJob.value
+  void checkPlan(props.guided && previous && !isActiveJob(previous) ? previous.id : undefined)
+}
+
 async function confirmGeneration(model: ShotImagePlan['models'][number]) {
   const expectedUnits = model.estimatedUnits
-  if (props.archived || props.busy || checking.value || submitting.value || jobAction.value || submittedSinceCheck.value || !plan.value
+  if (props.archived || props.busy || checking.value || submitting.value || jobAction.value || submittedSinceCheck.value || guidedConfirmationLocked.value || !plan.value
     || model.incompatibilities.length || expectedUnits === null || availableUnits.value === null
     || BigInt(expectedUnits) > availableUnits.value) return
   const { providerId, modelId } = model
@@ -272,9 +308,9 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
 <template>
   <section v-if="!archived || latestJob || jobError" class="generation-plan"
     :aria-label="`${outputLabel}生成`" :aria-busy="checking || submitting || Boolean(jobAction)">
-    <button v-if="!archived" type="button" class="button secondary" :disabled="busy || checking || submitting || Boolean(jobAction)" @click="checkPlan()">
+    <button v-if="!archived" type="button" class="button secondary" :disabled="busy || checking || submitting || Boolean(jobAction)" @click="checkCurrentPlan">
       <component :is="outputIcon" :size="15" aria-hidden="true" />
-      {{ checking ? '正在检查…' : `检查${outputLabel}生成条件` }}
+      {{ checking ? '正在检查…' : requiresNewQuote ? `检查再次生成${outputLabel}的条件` : `检查${outputLabel}生成条件` }}
     </button>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <div v-if="plan && !archived" class="plan-result" aria-live="polite">
@@ -303,9 +339,9 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
           </li>
         </ol>
       </details>
-      <p v-if="!plan.models.length">{{ outputLabel }}生成服务待配置。</p>
+      <p v-if="!models.length">{{ outputLabel }}生成服务待配置。</p>
       <ul v-else class="model-options">
-        <li v-for="model in plan.models" :key="`${model.providerId}/${model.modelId}`">
+        <li v-for="model in models" :key="`${model.providerId}/${model.modelId}`">
           <strong>{{ model.providerName }} · {{ model.modelName }}</strong>
           <ul v-if="model.incompatibilities.length">
             <li v-for="detail in model.incompatibilities" :key="detail">{{ detail }}</li>
@@ -314,7 +350,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
             预计用量 {{ unitsFormat.format(model.estimatedUnits) }} 单位，账户可用额度不足。
           </p>
           <button v-else-if="model.estimatedUnits !== null" type="button" class="button secondary confirm-generation"
-            :disabled="busy || submitting || Boolean(jobAction) || submittedSinceCheck" @click="confirmGeneration(model)">
+            :disabled="busy || submitting || Boolean(jobAction) || submittedSinceCheck || guidedConfirmationLocked" @click="confirmGeneration(model)">
             确认生成 · {{ model.estimatedUnits }} 单位
           </button>
           <p v-else>当前未提供用量估算。</p>
@@ -324,9 +360,10 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
     </div>
     <div v-if="latestJob || jobError" class="plan-result">
       <p v-if="latestJob" role="status">最新{{ outputLabel }}任务 · {{ jobStates[latestJob.state] }}</p>
+      <p v-if="guided && latestResult?.localPlaceholder">已有本地占位结果，可确认用量后生成{{ outputLabel }}。</p>
       <p v-if="failureMessage">{{ failureMessage }}</p>
       <p v-if="jobError" class="feedback error" role="alert">{{ jobError }}</p>
-      <figure v-if="resultUrl" class="plan-output">
+      <figure v-if="resultUrl && !guided" class="plan-output">
         <a v-if="kind === 'image'" :href="resultUrl" target="_blank" rel="noopener noreferrer">
           <img :src="resultUrl" :alt="resultLabel" loading="lazy">
         </a>

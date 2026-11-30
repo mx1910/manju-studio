@@ -279,11 +279,23 @@ async function writeShotsAndManifests(client: PoolClient, projectId: string, pre
     }
   }
 
+  let reviewStoryboardAgain = false
   for (const shot of next.shots) {
     const old = previousShots.get(shot.id)
     const { archivedAt: _archived, ...current } = shot
     const { archivedAt: _priorArchive, ...previousEdition } = old ?? {}
-    if (!old || !isDeepStrictEqual(previousEdition, current)) await writeShotRevision(client, projectId, shot, assets)
+    const revised = !old || !isDeepStrictEqual(previousEdition, current)
+    if (revised) await writeShotRevision(client, projectId, shot, assets)
+    if (shot.scriptVersionId === next.approvedScriptId && (revised || old?.archivedAt !== shot.archivedAt)) {
+      reviewStoryboardAgain = true
+    }
+  }
+  if (!legacy && next.shortFilm && reviewStoryboardAgain) {
+    await client.query(`
+      DELETE FROM manju_domain.short_film_checkpoints
+      WHERE (project_id, episode_id, script_version_id) = ($1, $1, $2)
+        AND stage IN ('storyboard', 'keyframes', 'videos')
+    `, [projectId, next.approvedScriptId])
   }
   if (!legacy) {
     for (const { manifest, ordinal } of newManifests) {

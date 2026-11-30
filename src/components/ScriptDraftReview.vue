@@ -4,11 +4,12 @@ import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { scriptImportTextLimit } from '../../shared/domain'
 import type { Project } from '../../shared/domain'
 
-const props = defineProps<{ project: Project; busy: boolean; canRewrite?: boolean }>()
+const props = defineProps<{ project: Project; busy: boolean; canRewrite?: boolean; confirmLabel?: string }>()
 const emit = defineEmits<{
   approve: [id: string]
   revise: [input: { baseVersionId: string; text: string }]
   rewrite: []
+  editing: [value: boolean]
 }>()
 const current = computed(() => props.project.versions.at(-1))
 const approved = computed(() => Boolean(current.value && current.value.id === props.project.approvedScriptId))
@@ -19,6 +20,7 @@ const fits = computed(() => editedText.value.length <= scriptImportTextLimit && 
 const receipt = computed(() => current.value?.generation)
 
 watch(() => current.value?.id, () => { editing.value = false })
+watch(editing, value => emit('editing', value))
 
 async function openEditor() {
   if (!current.value) return
@@ -64,7 +66,7 @@ function saveEdit() {
           @click="emit('rewrite')">用文本模型生成新版本</button>
         <button class="button secondary" type="button" :disabled="busy" @click="openEditor"><Pencil :size="16" aria-hidden="true" /> 编辑剧本</button>
         <button v-if="!approved" class="button primary" type="button" :disabled="busy" @click="emit('approve', current.id)">
-          <Check :size="16" aria-hidden="true" /> 确认为正式剧本
+          <Check :size="16" aria-hidden="true" /> {{ confirmLabel ?? '确认为正式剧本' }}
         </button>
       </div>
     </template>

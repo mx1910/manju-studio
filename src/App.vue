@@ -23,15 +23,16 @@ import SeriesOutline from './components/series/SeriesOutline.vue'
 import SeriesEpisodes from './components/series/SeriesEpisodes.vue'
 import { needsFilmBrief, useWorkspace } from './useWorkspace'
 import type { CreativeStarter, ProjectPage, SeriesPage, StudioPage, WorkspaceSection } from './useWorkspace'
+import type { FilmRevision } from './shortFilmRevision'
 import { ApiError, api, json } from './api'
 import type {
   AddAssetInput, AddScriptInput, AssetReferenceUpgradeInput, AssetVersionInput, AssetVersionReference, CreateShotInput,
-  ManifestCompileInput, ScriptMode, ShotOrderInput, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
+  ManifestCompileInput, ScriptMode, ShortFilmCheckpointStage, ShotOrderInput, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
 } from '../shared/domain'
 
 const { user, projects, archivedProjects, project, page, activeTextModel, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
   openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, rewriteWithModel, mutate, navigate,
-  proposeFilm, uploadFilmReference,
+  proposeFilm, uploadFilmReference, adoptProject,
   series, seriesItems, archivedSeries, loadSeries, openSeries, createSeries, saveSeries, archiveSeries, openSeriesEpisode, openEpisodeDirector, importSeriesAssets } = useWorkspace()
 const sections = [
   { id: 'short-film', label: '剧情短片', description: '从创作需求开始，按步骤完成一集短片。', icon: Clapperboard },
@@ -163,9 +164,48 @@ const decideScriptSuggestion = ({ versionId, suggestionId, decision }: { version
 const approveScript = (versionId: string) => post('/script/approve', { versionId }, '已设为正式制作版本。')
 const prepareFilmAssets = () => {
   const versionId = project.value?.approvedScriptId
-  if (versionId) return mutate('/short-film/assets', json('POST', { versionId }), '已准备资产草案。可以在本页添加参考图，再进入分镜。', { nextPage: 'assets' })
+  if (versionId) return mutate('/short-film/assets', json('POST', { versionId }), '已准备资产草案，可以核对并修改。', { refreshOnFailure: true })
 }
 const createShots = () => post('/shots/from-script', { versionId: project.value?.approvedScriptId ?? undefined }, '分镜草案已更新。')
+async function approveFilmScript(versionId: string) {
+  const projectId = project.value?.id
+  await approveScript(versionId)
+  if (!error.value && page.value === 'short-film' && project.value?.id === projectId) {
+    await prepareFilmAssets()
+  }
+}
+async function confirmFilmCheckpoint(stage: ShortFilmCheckpointStage) {
+  const current = project.value
+  if (!current) return
+  await mutate('/short-film/checkpoints', json('POST', { stage, revision: current.revision }), '已确认当前步骤。', { refreshOnFailure: true })
+  if (stage === 'asset-images' && !error.value && project.value?.id === current.id
+    && project.value.shortFilm?.confirmedStages?.includes('asset-images')
+    && !project.value.shots.some(shot => !shot.archivedAt && shot.scriptVersionId === project.value?.approvedScriptId)) {
+    await createShots()
+  }
+}
+function applyFilmRevision(suggestion: FilmRevision, revision: number) {
+  const current = project.value
+  if (!current || current.revision !== revision) return
+  const options = { refreshOnFailure: true }
+  if (suggestion.kind === 'script') {
+    return mutate('/script/versions', json('POST', { baseVersionId: suggestion.versionId, text: suggestion.text, expectedRevision: revision }),
+      '已保存新的剧本草稿，请核对后继续。', options)
+  }
+  if (suggestion.kind === 'asset') {
+    const version = current.assets.find(asset => asset.id === suggestion.assetId)?.versions.find(item => item.id === suggestion.versionId)
+    if (!version) return
+    return mutate(`/assets/${suggestion.assetId}/versions`, json('POST', {
+      description: suggestion.description, profile: version.profile, mediaIds: version.mediaIds, expectedRevision: revision,
+    }), '已保存资产的新版本。', options)
+  }
+  const shot = current.shots.find(item => item.id === suggestion.shotId)
+  if (!shot) return
+  return mutate(`/shots/${shot.id}`, json('PATCH', {
+    title: shot.title, seconds: shot.seconds, aspect: shot.aspect, bindings: shot.bindings,
+    description: suggestion.description, composition: suggestion.composition, expectedRevision: revision,
+  }), '已保存当前镜头的修改。', options)
+}
 const openGuidedDirector = () => {
   const versionId = project.value?.approvedScriptId
   if (!versionId) return
@@ -252,7 +292,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           </button>
           <h2>第 {{ episodeContext.ordinal }} 集 · {{ project.title }}</h2>
         </div>
-        <nav v-if="!seriesPage" class="studio-nav" :aria-label="episodeContext ? '本集制作导航' : '项目内制作导航'">
+        <nav v-if="!seriesPage && page !== 'short-film'" class="studio-nav" :aria-label="episodeContext ? '本集制作导航' : '项目内制作导航'">
           <button v-for="section in projectSections" :key="section.id" type="button"
             :aria-current="page === section.id ? 'page' : undefined"
             :disabled="busy || Boolean(project.archivedAt && section.id !== 'overview')
@@ -268,11 +308,12 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <SeriesEpisodes v-if="page === 'series-episodes' && series" :key="series.id" :series="series" :assets="project.assets" :busy="busy"
           @open="openSeriesEpisode" @reuse="importSeriesAssets" @assets="goSeriesStage('series-assets')" />
         <ShortFilmStudio v-if="page === 'short-film' && project.shortFilm" :key="project.id" :project="project" :busy="busy"
-          :text-model="activeTextModel" :model-settings="desktopModelSettings" @settings="navigateTo('model-settings')"
-          @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="openGuidedDirector"
-          @propose="proposeFilm" @upload-reference="uploadFilmReference"
+          :text-model="activeTextModel" :model-settings="desktopModelSettings" :propose-brief="proposeFilm" :refresh-project="refreshProject"
+          @settings="navigateTo('model-settings')" @project-change="adoptProject"
+          @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="createShots"
+          @checkpoint="confirmFilmCheckpoint" @apply-revision="applyFilmRevision" @upload-reference="uploadFilmReference"
           @remove-reference="mutate('/short-film/reference', { method: 'DELETE' }, '已从需求卡移除参考图。')"
-          @approve="approveScript" @revise="addScriptVersion" @rewrite="rewriteWithModel" @navigate="navigateTo" />
+          @approve="approveFilmScript" @revise="addScriptVersion" />
         <AgentStudio v-if="page === 'agent'" :key="project.id" :project="project" :busy="busy"
           :text-model="activeTextModel" :model-settings="desktopModelSettings" @settings="navigateTo('model-settings')"
           @produce-film="mutate('/short-film/from-agent', json('POST', {}), '已保留正式剧本，请确认短片的制作需求。', { nextPage: 'short-film' })"

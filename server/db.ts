@@ -195,5 +195,9 @@ export async function migrate() {
       const proposals = await readFile(new URL('./model/short-film-proposals.sql', import.meta.url), 'utf8')
       await client.query(proposals)
     })
+    await applyMigration(client, '041-short-film-checkpoints', async () => {
+      const checkpoints = await readFile(new URL('./model/short-film-checkpoints.sql', import.meta.url), 'utf8')
+      await client.query(checkpoints)
+    })
   })
 }

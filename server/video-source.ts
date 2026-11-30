@@ -7,7 +7,9 @@ type ImageRow = {
   candidate_id: string; media_id: string; sha256: string; mime_type: ShotVideoSource['mime']; size_bytes: string
 }
 
-export async function pinApprovedVideoSource(client: PoolClient, projectId: string, shotId: string): Promise<ShotVideoSource> {
+export async function pinApprovedVideoSource(
+  client: PoolClient, projectId: string, shotId: string, shotRevisionId?: string,
+): Promise<ShotVideoSource> {
   const { rows: [keyframe] } = await client.query<ImageRow>(`
     SELECT candidate.id AS candidate_id, media.id AS media_id, media.sha256, media.mime_type, media.size_bytes
     FROM manju_domain.shot_selections selected
@@ -17,11 +19,17 @@ export async function pinApprovedVideoSource(client: PoolClient, projectId: stri
     JOIN manju_domain.shot_candidates candidate
       ON (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.kind, candidate.id)
        = (event.project_id, event.episode_id, event.shot_id, event.kind, event.candidate_id)
+    JOIN manju_domain.generation_jobs job
+      ON (job.project_id, job.episode_id, job.shot_id, job.id)
+       = (candidate.project_id, candidate.episode_id, candidate.shot_id, candidate.job_id)
+    JOIN manju_domain.generation_manifests manifest
+      ON (manifest.project_id, manifest.episode_id, manifest.shot_id, manifest.id)
+       = (job.project_id, job.episode_id, job.shot_id, job.manifest_id)
     JOIN manju_domain.media_files media ON (media.project_id, media.id) = (candidate.project_id, candidate.media_id)
     JOIN public.project_media bytes ON (bytes.project_id, bytes.id) = (media.project_id, media.id)
     WHERE (selected.project_id, selected.episode_id, selected.shot_id, selected.kind) = ($1, $1, $2, 'image')
-      AND media.mime_type = bytes.mime
-  `, [projectId, shotId])
+      AND media.mime_type = bytes.mime AND ($3::uuid IS NULL OR manifest.shot_revision_id = $3)
+  `, [projectId, shotId, shotRevisionId ?? null])
   if (!keyframe) throw new HttpError(409, '请先为这个镜头批准一张正式图片。')
   return {
     candidateId: keyframe.candidate_id, mediaId: keyframe.media_id, sha256: keyframe.sha256,

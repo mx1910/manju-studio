@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { deriveShortFilmProgress } from '../src/shortFilmProgress.ts'
 
 const origin = URL.parse(process.argv[2] ?? '')
 assert(origin?.protocol === 'http:' && origin.hostname === '127.0.0.1' && origin.port && origin.pathname === '/'
@@ -56,6 +57,20 @@ assert.equal(shortFilm.visualStyle, '复古水彩')
 assert.equal(shortFilm.confirmedAt, undefined)
 
 const projectPath = `/projects/${id}`
+const checkpointPath = `${projectPath}/short-film/checkpoints`
+const checkpoint = (stage, revision, status = 200) => post(checkpointPath, { stage, revision }, status)
+async function confirmStage(stage, project, next, evidence = {}) {
+  const path = `/projects/${project.id}`
+  const updated = await post(`${path}/short-film/checkpoints`, { stage, revision: project.revision })
+  assert.equal(updated.revision, project.revision + 1)
+  const stages = [...(project.shortFilm.confirmedStages ?? []), stage]
+  assert.deepEqual(updated.shortFilm.confirmedStages, stages)
+  const reopened = await get(path)
+  assert.deepEqual(reopened.shortFilm.confirmedStages, stages, 'Reopening restores confirmed checkpoints.')
+  const progress = deriveShortFilmProgress(reopened, { briefConfirmed: true, ...evidence })
+  assert.equal(progress.current?.key, next, 'Reopening advances to the next production stage.')
+  return reopened
+}
 assert.equal((await get('/projects')).find(project => project.id === id)?.mode, 'short-film')
 await get(projectPath, 404, outsider)
 await post(`${projectPath}/script`, { mode: 'outline', text: sourceText, durationSeconds: 36, localOnly: true }, 409)
@@ -77,12 +92,56 @@ const drafted = await post(`${projectPath}/script`, {
 }, 201)
 assert.equal(drafted.source.text, briefInput.synopsis)
 assert.equal(drafted.versions.length, 1)
-await post(`${projectPath}/script/approve`, { versionId: drafted.versions[0].id })
+await checkpoint('asset-design', drafted.revision, 409)
+const approvedScript = await post(`${projectPath}/script/approve`, { versionId: drafted.versions[0].id })
+await checkpoint('asset-design', approvedScript.revision, 409)
+const prepared = await post(`${projectPath}/short-film/assets`, { versionId: approvedScript.approvedScriptId })
+assert.equal(prepared.assetRequirements.items.length, 0, 'An empty requirement list can still be confirmed.')
+await request(checkpointPath, 404, {
+  session: outsider, body: { stage: 'asset-design', revision: prepared.revision },
+})
+await checkpoint('asset-design', approvedScript.revision, 409)
+let staged = await confirmStage('asset-design', prepared, 'asset-images')
+assert.equal((await checkpoint('asset-design', staged.revision)).revision, staged.revision, 'An already confirmed stage can be replayed.')
 const storyboard = await post(`${projectPath}/shots/from-script`, { versionId: drafted.versions[0].id })
 assert(storyboard.shots.length > 0)
 assert(storyboard.shots.every(shot => shot.aspect === briefInput.aspect && shot.composition.includes(briefInput.visualStyle)))
 assert(storyboard.shots.every(shot => shot.seconds >= 4 && shot.seconds <= 12))
 assert.equal(storyboard.shots.reduce((total, shot) => total + shot.seconds, 0), briefInput.durationSeconds)
+await checkpoint('storyboard', storyboard.revision, 409)
+staged = await confirmStage('asset-images', storyboard, 'storyboard')
+staged = await confirmStage('storyboard', staged, 'keyframes')
+await checkpoint('keyframes', staged.revision, 409)
+await checkpoint('videos', staged.revision, 409)
+
+async function waitForJob(queued) {
+  const deadline = Date.now() + 45_000
+  let job = queued
+  while ((job.state === 'queued' || job.state === 'running') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    job = await get(`${projectPath}/generation/jobs/${job.id}`)
+  }
+  return job
+}
+
+for (const shot of storyboard.shots) {
+  const shotPath = `${projectPath}/shots/${shot.id}`
+  const manifest = (await post(`${shotPath}/manifests`, { kind: 'image' })).manifests.at(-1)
+  const queued = await post(`${shotPath}/image-plan/confirm`, {
+    manifestId: manifest.id, manifestHash: manifest.hash, providerId: 'local',
+    modelId: 'placeholder', expectedUnits: 0, requestId: randomUUID(),
+  })
+  const job = await waitForJob(queued)
+  assert.equal(job.state, 'succeeded', `Local keyframe for ${shot.title}`)
+  const { candidates } = await get(`${shotPath}/candidates?kind=image`)
+  const image = candidates.find(candidate => candidate.jobId === job.id)
+  assert(image)
+  await post(`${shotPath}/candidates/${image.id}/select`, {
+    requestId: randomUUID(), expectedSelectionId: null, action: 'approve',
+  })
+}
+staged = await confirmStage('keyframes', await get(projectPath), 'videos')
+await checkpoint('videos', staged.revision, 409)
 
 const deliveryPath = `${projectPath}/final-video`
 const beforeDelivery = await get(deliveryPath)
@@ -94,6 +153,7 @@ const firstManifest = (await post(`${firstShotPath}/manifests`, { kind: 'video' 
 const localModel = (await get(`${firstShotPath}/video-plan?manifestId=${firstManifest.id}`)).models
   .find(model => model.providerId === 'local' && model.modelId === 'video-placeholder')
 
+let preservedShots = storyboard.shots
 if (localModel) {
   for (const [index, shot] of storyboard.shots.entries()) {
     const shotPath = `${projectPath}/shots/${shot.id}`
@@ -102,12 +162,7 @@ if (localModel) {
       manifestId: manifest.id, manifestHash: manifest.hash, providerId: localModel.providerId,
       modelId: localModel.modelId, expectedUnits: 0, requestId: randomUUID(),
     })
-    const deadline = Date.now() + 45_000
-    let job = queued
-    while ((job.state === 'queued' || job.state === 'running') && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 250))
-      job = await get(`${projectPath}/generation/jobs/${job.id}`)
-    }
+    const job = await waitForJob(queued)
     assert.equal(job.state, 'succeeded', `Local video for shot ${index + 1}`)
     assert.equal(job.actualUnits, 0)
     assert.equal(job.videoResult.localPlaceholder, true)
@@ -125,6 +180,7 @@ if (localModel) {
   assert.equal(ready.durationSeconds, briefInput.durationSeconds)
   assert(ready.shots.every(shot => shot.approved))
   assert.equal(ready.exportedAt, undefined)
+  await confirmStage('videos', await get(projectPath), 'export', { finalVideoPlan: ready })
   const { response, data } = await request(deliveryPath, 200, {
     session: owner, body: { planHash: ready.hash }, timeout: 90_000,
   })
@@ -157,6 +213,28 @@ if (localModel) {
   assert.equal(reordered.exportedAt, undefined, 'A previous export cannot mark a changed plan as delivered.')
   await setOrder(shotIds, reversedShotIds)
   console.log(`Short-film export verified: ${ready.shots.length} local clips, ${ready.durationSeconds}s, ${ready.aspect}, downloadable MP4.`)
+
+  const current = await get(projectPath)
+  const [shot] = current.shots
+  const editedShot = await request(firstShotPath, 200, { session: owner, method: 'PATCH', body: {
+    title: shot.title, description: `${shot.description}\n纸鸟的影子掠过站牌。`, composition: shot.composition,
+    seconds: shot.seconds, aspect: shot.aspect, bindings: shot.bindings, expectedRevision: current.revision,
+  } })
+  const revised = editedShot.data
+  preservedShots = revised.shots
+  assert.notEqual(revised.shotRevisionIds[shot.id], current.shotRevisionIds[shot.id])
+  assert.deepEqual(revised.shortFilm.confirmedStages, ['asset-design', 'asset-images'])
+  assert.deepEqual(revised.manifests, current.manifests, 'Older media manifests remain in the project history.')
+  const updatedPlan = await get(deliveryPath)
+  assert.deepEqual(updatedPlan.shots.map(item => item.approved), [false, ...shotIds.slice(1).map(() => true)])
+  assert.equal(updatedPlan.exportedAt, undefined)
+  await post(deliveryPath, { planHash: ready.hash }, 409)
+  await post(`${firstShotPath}/manifests`, { kind: 'video', useApprovedImage: true }, 409)
+  const { items } = await get(`${projectPath}/canvas/${revised.approvedScriptId}/production`)
+  assert(!items.some(item => item.shotId === shot.id && item.official), 'Old keyframes and video are not official for the revised shot.')
+  assert(items.some(item => item.shotId === shotIds[1] && item.kind === 'video' && item.official))
+  const revisedStoryboard = await confirmStage('storyboard', revised, 'keyframes', { production: items })
+  await checkpoint('keyframes', revisedStoryboard.revision, 409)
 }
 
 const beforeEdit = await get(projectPath)
@@ -165,10 +243,41 @@ const edited = await save(id, {
 })
 assert.equal(edited.shortFilm.confirmedAt, undefined)
 assert.equal(edited.shortFilm.sourceText, sourceText)
-assert.deepEqual(edited.shots, storyboard.shots, 'Editing the brief preserves existing shots.')
+assert.deepEqual(edited.shots, preservedShots, 'Editing the brief preserves existing shots.')
 assert.equal(edited.approvedScriptId, storyboard.approvedScriptId)
-assert.deepEqual((await post(`${projectPath}/shots/from-script`, { versionId: storyboard.approvedScriptId })).shots,
-  storyboard.shots, 'Rebuilding after a brief edit keeps the same shot boundaries.')
+const rebuilt = await post(`${projectPath}/shots/from-script`, { versionId: storyboard.approvedScriptId })
+assert.deepEqual(rebuilt.shots, preservedShots, 'Rebuilding after a brief edit keeps the same shot boundaries.')
+const reconfirmed = await save(id, { ...briefInput, revision: rebuilt.revision, visualStyle: '手绘线稿', durationSeconds: 30 })
+assert(reconfirmed.shortFilm.confirmedAt)
+assert.deepEqual(reconfirmed.shortFilm.confirmedStages ?? [], [], 'Earlier checkpoints do not apply to a reconfirmed brief.')
+assert.deepEqual((await get(projectPath)).shortFilm.confirmedStages ?? [], [])
+
+const sceneTimings = [8, 8, 8, 6]
+const timedScript = ['旧站台', '候车室', '车厢', '回家路上'].map((location, index) => [
+  `第${index + 1}场：${location}`,
+  `时间：预计 ${sceneTimings[index]} 秒`,
+  '动作：她把纸条交给乘客。',
+].join('\n')).join('\n\n')
+const timedDraft = await post(`${projectPath}/script/versions`, {
+  baseVersionId: storyboard.approvedScriptId, text: timedScript, expectedRevision: reconfirmed.revision,
+}, 201)
+const timedVersion = timedDraft.versions.at(-1)
+await post(`${projectPath}/script/approve`, { versionId: timedVersion.id })
+const timedBoard = await post(`${projectPath}/shots/from-script`, { versionId: timedVersion.id })
+assert.deepEqual(timedBoard.shots.filter(shot => shot.scriptVersionId === timedVersion.id).map(shot => shot.seconds),
+  sceneTimings, 'An edited outline preserves per-scene timings that add up to the confirmed duration.')
+assert.deepEqual(timedBoard.shots.filter(shot => shot.scriptVersionId === storyboard.approvedScriptId), preservedShots,
+  'Generate the new version without recutting the original storyboard.')
+assert.deepEqual((await post(`${projectPath}/shots/from-script`, { versionId: timedVersion.id })).shots, timedBoard.shots)
+
+const untimedDraft = await post(`${projectPath}/script/versions`, {
+  baseVersionId: timedVersion.id, text: timedScript.replace(/^时间：预计 .*\n/gmu, ''), expectedRevision: timedBoard.revision,
+}, 201)
+const untimedVersion = untimedDraft.versions.at(-1)
+await post(`${projectPath}/script/approve`, { versionId: untimedVersion.id })
+const untimedBoard = await post(`${projectPath}/shots/from-script`, { versionId: untimedVersion.id })
+assert.deepEqual(untimedBoard.shots.filter(shot => shot.scriptVersionId === untimedVersion.id).map(shot => shot.seconds),
+  [8, 8, 7, 7], 'An edited outline without timings still uses the confirmed duration.')
 
 const archived = await post(`${projectPath}/archive`, { archived: true })
 assert.equal((await get('/projects?archived=true')).find(project => project.id === id)?.mode, 'short-film')
@@ -224,6 +333,10 @@ assert.deepEqual(referenceStyle.versions[0].mediaIds, [referenceId])
 assert(firstLocation.versions[0].description.includes('出现场次：第1场：旧车站'))
 assert(firstLocation.versions[0].description.includes('视觉风格：复古水彩'))
 assert.deepEqual((await post(designPath, { versionId })).assets, designed.assets, 'Repeat generation reuses prior drafts.')
+const importedDesign = await confirmStage('asset-design', designed, 'asset-images')
+const importedCheckpoint = (stage, revision, status = 200) =>
+  post(`${importedPath}/short-film/checkpoints`, { stage, revision }, status)
+await importedCheckpoint('asset-images', importedDesign.revision, 409)
 for (const asset of [firstLocation, secondLocation, matchingAsset, referenceStyle]) {
   const approved = await post(`${importedPath}/assets/${asset.id}/approve`, { versionId: asset.versions[0].id })
   if (asset === referenceStyle) assert.equal(approved.defaultStyle.assetId, referenceStyle.id)
@@ -246,6 +359,33 @@ assert(bound.shots.filter(shot => shot.sceneId === secondScene.id).every(shot =>
 await post(`${importedPath}/assets/${unapprovedCharacter.id}/approve`, { versionId: unapprovedCharacter.versions[0].id })
 assert.deepEqual((await post(`${importedPath}/shots/from-script`, { versionId })).shots, bound.shots,
   'Approving a new asset must not overwrite existing shot bindings.')
+
+const restored = await post(`${importedPath}/assets/${secondLocation.id}/archive`, { archived: false })
+assert(restored.assetRequirements.items.length > 0, 'The imported scenes require assets and their reference images.')
+await importedCheckpoint('asset-images', restored.revision, 409)
+for (const { existingAssetId } of restored.assetRequirements.items) {
+  const asset = restored.assets.find(entry => entry.id === existingAssetId)
+  assert(asset, 'A required asset must exist before its reference is approved.')
+  const { description } = asset.versions[0]
+  const assetPath = `${importedPath}/assets/${asset.id}`
+  const revised = await post(`${assetPath}/versions`, { description, mediaIds: [referenceId] }, 201)
+  const version = revised.assets.find(entry => entry.id === asset.id).versions.at(-1)
+  await post(`${assetPath}/approve`, { versionId: version.id })
+}
+const importedImages = await confirmStage('asset-images', await get(importedPath), 'storyboard')
+const importedStoryboard = await confirmStage('storyboard', importedImages, 'keyframes')
+const revisedScript = await post(`${importedPath}/script/versions`, {
+  baseVersionId: versionId, text: `${original}\n动作：她把纸条折好。`, expectedRevision: importedStoryboard.revision,
+}, 201)
+const newVersionId = revisedScript.versions.at(-1).id
+const reapproved = await post(`${importedPath}/script/approve`, { versionId: newVersionId })
+assert.equal(reapproved.approvedScriptId, newVersionId)
+assert.deepEqual(reapproved.shortFilm.confirmedStages ?? [], [], 'Earlier checkpoints do not apply to a newly approved script.')
+const reopenedRevision = await get(importedPath)
+assert.deepEqual(reopenedRevision.shortFilm.confirmedStages ?? [], [])
+assert.deepEqual(reopenedRevision.shots, bound.shots, 'Changing script scope preserves earlier storyboard shots.')
+assert.equal(deriveShortFilmProgress(reopenedRevision, { briefConfirmed: true }).current?.key, 'asset-design')
+await importedCheckpoint('storyboard', reopenedRevision.revision, 409)
 
 const legacy = await post('/projects', { title: '普通工作室项目' }, 201)
 assert.equal(legacy.mode, undefined)
@@ -271,4 +411,4 @@ await post(`${agentPath}/shots`, {
 await save(agent.id, { ...briefInput, revision: converted.revision, title: agent.title, durationSeconds: 24 })
 const agentStoryboard = await post(`${agentPath}/shots/from-script`, {})
 assert.equal(agentStoryboard.shots.reduce((sum, shot) => sum + shot.seconds, 0), 24)
-console.log('Short-film brief, authorization, reopening, pinned asset drafts and bindings, storyboard and exact import verified.')
+console.log('Short-film brief, production checkpoints, authorization, reopening, pinned asset drafts and bindings, storyboard and exact import verified.')

@@ -248,6 +248,9 @@ export function useWorkspace() {
     const id = project.value?.id
     if (id) remember(await api<Project>(`/projects/${id}`))
   })
+  function adoptProject(updated: Project) {
+    if (project.value?.id === updated.id && updated.revision >= project.value.revision) remember(updated)
+  }
 
   const createProject = (title: string, start?: ProjectStart) => run(async () => {
     const created = await api<Project>('/projects', json('POST', { title }))
@@ -468,6 +471,6 @@ export function useWorkspace() {
 
   return { user, projects, archivedProjects, project, page, activeTextModel, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
     openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, rewriteWithModel, mutate, navigate,
-    proposeFilm, uploadFilmReference,
+    proposeFilm, uploadFilmReference, adoptProject,
     series, seriesItems, archivedSeries, loadSeries, openSeries, createSeries, saveSeries, archiveSeries, openSeriesEpisode, openEpisodeDirector, importSeriesAssets }
 }

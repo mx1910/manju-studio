@@ -10,11 +10,11 @@ type ShotMarker = { number: number; seconds: number; start: number; end: number 
 type ScenePlan = { scene: ScriptScene; lines: ScriptLine[]; shots: ShotMarker[]; times: number[] }
 
 const maxShotSeconds = 120
-const shortFilmShotLimits = { minSeconds: 4, maxSeconds: 12, maxCount: 20 }
+export const shortFilmShotLimits = { minSeconds: 4, maxSeconds: 12, maxCount: 20 } as const
 const shotPrefix = /^镜头[ \t]*[：:]/u
 const shotMarker = /^镜头：[ \t]*(\d{1,3})｜[ \t]*(\d{1,3})秒$/u
 const timePrefix = /^时间[ \t]*[：:][ \t]*预计/u
-const timeMarker = /^时间：[ \t]*预计[ \t]*(\d{1,3})[ \t]*秒$/u
+export const shortFilmSceneTimeMarker = /^时间：[ \t]*预计[ \t]*(\d{1,3})[ \t]*秒$/u
 const referenceStart = /^(?:原文|原稿|创意|大纲|引用)[ \t]*[：:][ \t]*(["“「『])/u
 const quoteEnd: Record<string, string> = { '"': '"', '“': '”', '「': '」', '『': '』' }
 
@@ -97,7 +97,7 @@ function planAnnotatedScenes(version: ScriptVersion) {
       else current.shots.push({ number, seconds, start: line.start, end: line.end })
     }
     if (timePrefix.test(line.text)) {
-      const seconds = Number(timeMarker.exec(line.text)?.[1])
+      const seconds = Number(shortFilmSceneTimeMarker.exec(line.text)?.[1])
       current.times.push(Number.isInteger(seconds) && seconds >= 1 && seconds <= 300 ? seconds : 0)
     }
   }
@@ -174,14 +174,21 @@ function planSceneShots(plan: ScenePlan, text: string, seconds: number, count: n
   ))
 }
 
-function planShortFilmShots(plans: ScenePlan[], text: string, targetSeconds?: number): ShotPlan[] {
+function matchingSceneTimes(plans: ScenePlan[], targetSeconds: number, oneShotPerScene: boolean | undefined) {
+  const { minSeconds, maxSeconds } = shortFilmShotLimits
+  const times = plans.map(plan => plan.times.length === 1 ? plan.times[0] : 0)
+  if (times.every(seconds => seconds >= minSeconds && (!oneShotPerScene || seconds <= maxSeconds))
+    && times.reduce((total, seconds) => total + seconds, 0) === targetSeconds) return times
+}
+
+function planShortFilmShots(plans: ScenePlan[], text: string, targetSeconds?: number, sceneTimes?: number[]): ShotPlan[] {
   const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
   if (targetSeconds !== undefined && plans.length * minSeconds > targetSeconds) {
     throw new HttpError(422, '场次数超过本集时长能容纳的范围，请合并部分场次或延长目标时长。')
   }
   const allocations = plans.map((plan, index) => {
     if (targetSeconds !== undefined) {
-      const seconds = Math.floor(targetSeconds / plans.length) + (index < targetSeconds % plans.length ? 1 : 0)
+      const seconds = sceneTimes?.[index] ?? Math.floor(targetSeconds / plans.length) + Number(index < targetSeconds % plans.length)
       return { plan, seconds, count: Math.ceil(seconds / maxSeconds) }
     }
     const { shots, times } = plan
@@ -219,9 +226,12 @@ function planShortFilmShots(plans: ScenePlan[], text: string, targetSeconds?: nu
 }
 
 export function planScriptShots(version: ScriptVersion, options?: {
-  mode: 'short-film'; targetSeconds?: number; oneShotPerScene?: boolean
+  mode: 'short-film'; targetSeconds?: number; oneShotPerScene?: boolean; preferSceneTimings?: boolean
 }): ShotPlan[] {
   const { plans, markersValid } = planAnnotatedScenes(version)
+  const sceneTimes = options?.preferSceneTimings && options.targetSeconds !== undefined
+    ? matchingSceneTimes(plans, options.targetSeconds, options.oneShotPerScene)
+    : undefined
   if (options?.oneShotPerScene && options.targetSeconds !== undefined) {
     const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
     const total = options.targetSeconds
@@ -230,10 +240,10 @@ export function planScriptShots(version: ScriptVersion, options?: {
       throw new HttpError(422, `每场一镜需要每镜 ${minSeconds} 至 ${maxSeconds} 秒，最多 ${maxCount} 场。请调整场次、总时长，或选择自动拆分。`)
     }
     return plans.flatMap((plan, index) => planSceneShots(
-      plan, version.text, Math.floor(total / count) + Number(index < total % count), 1,
+      plan, version.text, sceneTimes?.[index] ?? Math.floor(total / count) + Number(index < total % count), 1,
     ))
   }
-  if (options?.mode === 'short-film') return planShortFilmShots(plans, version.text, options.targetSeconds)
+  if (options?.mode === 'short-film') return planShortFilmShots(plans, version.text, options.targetSeconds, sceneTimes)
   const fallback = Math.max(1, Math.round(60 / plans.length))
   return plans.flatMap((plan) => {
     const { scene, shots, times } = plan

@@ -3,14 +3,27 @@ import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { ShotCandidate, ShotCandidatePage, ShotCandidateSelection } from '../../../shared/domain.js'
 import { ApiError, api, json } from '../../api'
 
-const props = defineProps<{ projectId: string; shotId: string; refreshVersion: number; archived?: boolean }>()
-const emit = defineEmits<{ review: [candidate: ShotCandidate]; edit: [candidate: ShotCandidate] }>()
+const props = defineProps<{
+  projectId: string
+  shotId: string
+  refreshVersion: number
+  archived?: boolean
+  guidedKind?: ShotCandidate['kind']
+  manifestId?: string
+  busy?: boolean
+}>()
+const emit = defineEmits<{
+  review: [candidate: ShotCandidate]
+  edit: [candidate: ShotCandidate]
+  selectionChanged: []
+  busyChange: [busy: boolean]
+}>()
 
 const kinds = [
   { value: 'image', label: '图片' },
   { value: 'video', label: '视频' },
 ] as const
-const kind = shallowRef<ShotCandidate['kind']>('image')
+const kind = shallowRef<ShotCandidate['kind']>(props.guidedKind ?? 'image')
 const candidates = shallowRef<ShotCandidate[]>([])
 const nextBefore = shallowRef<number | null>(null)
 const first = shallowRef<ShotCandidate>()
@@ -26,7 +39,7 @@ let decisionRequest: AbortController | undefined
 let pendingDecision: { key: string; id: string } | undefined
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
-const kindLabel = computed(() => kind.value === 'image' ? '图片' : '视频')
+const kindLabel = computed(() => kind.value === 'image' ? props.guidedKind ? '关键帧' : '图片' : '视频')
 const endpoint = computed(() => `/projects/${encodeURIComponent(props.projectId)}/shots/${encodeURIComponent(props.shotId)}/candidates`)
 const selected = computed(() => [first.value, second.value].filter((item): item is ShotCandidate => item !== undefined))
 const choices = computed(() => {
@@ -39,7 +52,7 @@ const choices = computed(() => {
 const optionLabels = computed(() => new Map(choices.value.map(candidate => {
   const marker = candidate.localPlaceholder ? ' · 本地占位' : ''
   const date = dateFormat.format(new Date(candidate.createdAt))
-  return [candidate.id, `${date} · ${candidate.id.slice(0, 8)}${marker}`]
+  return [candidate.id, props.guidedKind ? date : `${date} · ${candidate.id.slice(0, 8)}${marker}`]
 })))
 
 function mediaUrl(candidate: ShotCandidate): string {
@@ -63,6 +76,7 @@ async function loadPage(before?: number) {
 
   const projectId = props.projectId
   const shotId = props.shotId
+  const manifestId = props.manifestId
   const output = kind.value
   const query = new URLSearchParams({ kind: output })
   if (before !== undefined) query.set('before', String(before))
@@ -73,13 +87,17 @@ async function loadPage(before?: number) {
       { signal: AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]) },
     )
     if (pending !== request) return
-    if (props.projectId !== projectId || page.shotId !== shotId || page.candidates.some(item => item.kind !== output)
+    if (props.projectId !== projectId || props.manifestId !== manifestId || page.shotId !== shotId || kind.value !== output
+      || page.candidates.some(item => item.kind !== output)
       || (page.selection && page.selection.kind !== output)
       || (before !== undefined && page.nextBefore !== null && page.nextBefore >= before)) {
       throw new ApiError(409, '返回的候选与当前镜头或页码不一致。')
     }
     const byId = new Map((before === undefined ? [] : candidates.value).map(item => [item.id, item]))
-    for (const item of page.candidates) byId.set(item.id, item)
+    for (const item of page.candidates) {
+      if (props.guidedKind && (item.localPlaceholder || item.manifestId !== manifestId)) continue
+      byId.set(item.id, item)
+    }
     candidates.value = [...byId.values()]
     nextBefore.value = page.nextBefore
     selection.value = page.selection
@@ -113,7 +131,7 @@ function decisionId(key: string) {
 }
 
 async function decide(candidate: ShotCandidate) {
-  if (props.archived || loading.value || deciding.value || candidate.kind !== kind.value || selection.value?.candidateId === candidate.id) return
+  if (props.archived || props.busy || loading.value || deciding.value || candidate.kind !== kind.value || selection.value?.candidateId === candidate.id) return
   const expectedSelectionId = selection.value?.id ?? null
   const action = candidate.wasSelected ? 'rollback' : 'approve'
   const path = `${endpoint.value}/${encodeURIComponent(candidate.id)}/select`
@@ -136,9 +154,11 @@ async function decide(candidate: ShotCandidate) {
     }
     pendingDecision = undefined
     try { sessionStorage.removeItem(key) } catch { /* Storage may be disabled. */ }
+    selection.value = decided
     if (first.value?.id === candidate.id) first.value = { ...first.value, wasSelected: true }
     if (second.value?.id === candidate.id) second.value = { ...second.value, wasSelected: true }
     decisionNotice.value = action === 'rollback' ? '已保存回退记录。' : '已保存批准记录。'
+    emit('selectionChanged')
     await loadPage()
   } catch (cause) {
     if (decisionRequest !== request || request.signal.aborted) return
@@ -152,7 +172,7 @@ async function decide(candidate: ShotCandidate) {
   }
 }
 
-watch([() => props.projectId, () => props.shotId, kind], () => {
+watch([() => props.projectId, () => props.shotId, () => props.manifestId, kind], () => {
   decisionRequest?.abort()
   decisionRequest = undefined
   deciding.value = false
@@ -166,20 +186,22 @@ watch([() => props.projectId, () => props.shotId, kind], () => {
   void loadPage()
 }, { immediate: true })
 watch(() => props.refreshVersion, () => { void loadPage() })
+watch(deciding, value => emit('busyChange', value))
 onBeforeUnmount(() => {
   pending?.abort()
   pending = undefined
   decisionRequest?.abort()
   decisionRequest = undefined
+  emit('busyChange', false)
 })
 </script>
 
 <template>
-  <section class="candidate-gallery" aria-label="镜头候选" :aria-busy="loading || deciding">
+  <section class="candidate-gallery" :aria-label="guidedKind ? `候选${kindLabel}` : '镜头候选'" :aria-busy="loading || deciding">
     <header class="candidate-header">
-      <h2>镜头候选</h2>
+      <h2>{{ guidedKind ? `候选${kindLabel}` : '镜头候选' }}</h2>
       <div class="candidate-controls">
-        <div role="group" aria-label="候选类型" class="candidate-controls">
+        <div v-if="!guidedKind" role="group" aria-label="候选类型" class="candidate-controls">
           <button v-for="entry in kinds" :key="entry.value" type="button" class="button secondary"
             :aria-pressed="kind === entry.value" @click="kind = entry.value">
             {{ entry.label }}
@@ -191,13 +213,15 @@ onBeforeUnmount(() => {
 
     <p v-if="loading && !choices.length" class="candidate-message" role="status">正在读取候选…</p>
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
-    <p v-else-if="!loading && !choices.length" class="candidate-message">这个镜头还没有候选{{ kind === 'image' ? '图片' : '视频' }}。</p>
+    <p v-else-if="!loading && !choices.length" class="candidate-message">
+      {{ guidedKind && nextBefore !== null ? '本页没有适用的候选，可继续加载更早的结果。' : `这个镜头还没有候选${kindLabel}。` }}
+    </p>
     <p v-if="decisionError" class="feedback error" role="alert">{{ decisionError }}</p>
     <p v-if="decisionNotice" class="candidate-message" role="status">{{ decisionNotice }}</p>
-    <p v-if="selection" class="candidate-message">正式{{ kindLabel }} · {{ selection.candidateId.slice(0, 8) }}</p>
+    <p v-if="selection && !guidedKind" class="candidate-message">正式{{ kindLabel }} · {{ selection.candidateId.slice(0, 8) }}</p>
 
     <template v-if="choices.length">
-      <div class="candidate-selects">
+      <div v-if="!guidedKind || choices.length > 1" class="candidate-selects">
         <label>
           候选 A
           <select :value="first?.id" @change="selectCandidate($event, 'first')">
@@ -224,25 +248,25 @@ onBeforeUnmount(() => {
           <video v-else :src="mediaUrl(item)" :aria-label="index === 0 ? '候选视频 A' : '候选视频 B'" controls playsinline preload="metadata" />
           <figcaption class="candidate-caption">
             <span>{{ optionLabels.get(item.id) }}</span>
-            <span v-if="item.sourceCandidateId" :title="item.sourceCandidateId">源候选 {{ item.sourceCandidateId.slice(0, 8) }}</span>
+            <span v-if="item.sourceCandidateId && !guidedKind" :title="item.sourceCandidateId">源候选 {{ item.sourceCandidateId.slice(0, 8) }}</span>
             <strong v-if="selection?.candidateId === item.id">正式{{ kindLabel }}</strong>
             <span v-else-if="item.wasSelected">曾批准</span>
             <div class="candidate-controls">
-              <button type="button" class="button secondary" @click="emit('review', item)">复核该候选</button>
-              <button v-if="!archived && item.kind === 'image' && item.localPlaceholder" type="button"
+              <button v-if="!guidedKind" type="button" class="button secondary" @click="emit('review', item)">复核该候选</button>
+              <button v-if="!guidedKind && !archived && item.kind === 'image' && item.localPlaceholder" type="button"
                 class="button secondary" @click="emit('edit', item)">局部修改</button>
               <button v-if="!archived && selection?.candidateId !== item.id" type="button" class="button secondary"
-                :disabled="loading || deciding" @click="decide(item)">
+                :disabled="busy || loading || deciding" @click="decide(item)">
                 {{ item.wasSelected ? '回退到此版本' : `批准为正式${kindLabel}` }}
               </button>
             </div>
           </figcaption>
         </figure>
       </div>
-      <button v-if="nextBefore !== null" type="button" class="button secondary candidate-more" :disabled="loading" @click="loadMore">
-        {{ loading ? '正在读取…' : '加载更早的候选' }}
-      </button>
     </template>
+    <button v-if="nextBefore !== null" type="button" class="button secondary candidate-more" :disabled="loading || deciding" @click="loadMore">
+      {{ loading ? '正在读取…' : '加载更早的候选' }}
+    </button>
   </section>
 </template>
 

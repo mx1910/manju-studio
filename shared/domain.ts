@@ -77,6 +77,9 @@ export interface ShortFilmSeed {
   sourceText: string
 }
 
+export const shortFilmCheckpointStages = ['asset-design', 'asset-images', 'storyboard', 'keyframes', 'videos'] as const
+export type ShortFilmCheckpointStage = typeof shortFilmCheckpointStages[number]
+
 export interface ShortFilmBrief extends ShortFilmSeed {
   synopsis: string
   durationSeconds: number
@@ -85,6 +88,7 @@ export interface ShortFilmBrief extends ShortFilmSeed {
   shotMode?: 'auto' | 'scene'
   referenceMediaId?: string
   confirmedAt?: string
+  confirmedStages?: ShortFilmCheckpointStage[]
   proposal?: ScriptTextGeneration
 }
 
@@ -531,6 +535,7 @@ export interface Project extends ProjectSummary {
   assetRequirements?: { scriptVersionId: string; items: AssetRequirement[] }
   media: ProjectMedia[]
   shots: Shot[]
+  shotRevisionIds?: Record<string, string>
   manifests: ShotManifest[]
   shotPreviews: ShotPreview[]
   storyEvents?: StoryEvent[]

@@ -1,9 +1,10 @@
 import { z } from 'zod'
-import type { ScriptTextGeneration } from '../shared/domain.ts'
+import type { ScriptTextGeneration, ShortFilmBrief } from '../shared/domain.ts'
 import { outlineDuration } from '../shared/domain.ts'
 import { HttpError } from './http.ts'
 import { modelApiEndpoint } from './model-endpoint.ts'
 import { readRuntimeModelSlot } from './runtime-model-slots.ts'
+import { shortFilmShotLimits } from './script-shot-planning.ts'
 import { readServerSecret } from './secrets.ts'
 
 const desktopSlot = readRuntimeModelSlot('TEXT')
@@ -94,9 +95,38 @@ export async function requestTextCompletion(messages: TextModelMessage[]): Promi
   }
 }
 
-export function expandWithTextModel(mode: 'idea' | 'outline', text: string, durationSeconds: number = outlineDuration.default) {
+export type ShortFilmScriptTiming = Pick<ShortFilmBrief, 'durationSeconds' | 'shotMode'>
+
+export function shortFilmScriptGuidance({ durationSeconds, shotMode }: ShortFilmScriptTiming) {
+  const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
+  const minimumScenes = shotMode === 'scene' ? Math.ceil(durationSeconds / maxSeconds) : 1
+  const maximumScenes = Math.min(maxCount, Math.floor(durationSeconds / minSeconds))
+  const sceneCount = minimumScenes === maximumScenes ? `${minimumScenes} 场` : `${minimumScenes} 至 ${maximumScenes} 场`
+  const sceneSeconds = shotMode === 'scene' ? `${minSeconds} 至 ${maxSeconds} 秒` : `至少 ${minSeconds} 秒`
+  const clipLimit = shotMode === 'scene' ? ''
+    : `自动拆分时，每场按不超过 ${maxSeconds} 秒的镜头计算，全片最多 ${maxCount} 个镜头。\n`
+  return [
+    `写 ${sceneCount}，每场 ${sceneSeconds}，所有场次相加必须正好是 ${durationSeconds} 秒。`,
+    `${clipLimit}每场用“第N场：具体地点”开头，N 从 1 开始连续编号。紧接着写一行“时间：预计 N 秒”，每场只出现一行时长。`,
+    '每场写明镜头能拍到的动作或变化。让观众有时间看清线索和反应，给结尾的回收留出一个清楚的动作和停顿。',
+    '短时长优先使用少量场景和短句，给动作、停顿和对白都留出时间。对白用“角色名：对白”，动作单独一行。',
+  ].join('\n')
+}
+
+export function expandWithTextModel(
+  mode: 'idea' | 'outline', text: string, durationSeconds: number = outlineDuration.default, shortFilm?: ShortFilmScriptTiming,
+) {
+  const seconds = shortFilm?.durationSeconds ?? durationSeconds
+  const instructions = [
+    `你是中文短片编剧，交付 ${seconds} 秒可拍摄的剧本。`,
+    '开场尽早让观众看到或听到一个能引出问题的具体细节。通过主角的行动写清他想做什么、哪里受阻、最后作出什么选择。',
+    '悬疑或反转要在开场埋下可见或可听的线索，结尾用观众看得到的动作或确切的信息回收线索，说明开头细节为什么会出现。避免只写“悬念揭晓”或“观众恍然”。',
+    '用可拍的动作、表情、声音和简短对白表达。保留输入已有的对白、人物关系和结局。只输出剧本纯文本。',
+    shortFilm ? shortFilmScriptGuidance(shortFilm)
+      : `每场以独占一行的“第N场：地点”开头，N 为阿拉伯数字。下一行写“时间：预计 N 秒”，各场秒数相加等于 ${seconds}。动作独占一行，对白用“角色名：对白”。`,
+  ].join('\n')
   return requestTextCompletion([
-    { role: 'system', content: `你是中文漫剧编剧。输出约 ${durationSeconds} 秒可拍摄的剧本草稿，有开端、转折和结局。仅输出剧本纯文本。每场以独占一行的“第N场：地点”开头，其中 N 为阿拉伯数字。动作独占一行，角色对白用“角色名：对白”。保留输入已有的对白、人物关系和结局。` },
+    { role: 'system', content: instructions },
     { role: 'user', content: `${mode === 'idea' ? '创意' : '大纲'}\n${text}` },
   ])
 }

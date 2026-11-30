@@ -236,7 +236,13 @@ directorCanvasRouter.get('/:versionId/production', async (req, res) => {
         JOIN manju_domain.generation_manifests manifest
           ON (manifest.project_id, manifest.episode_id, manifest.shot_id, manifest.id)
            = (job.project_id, job.episode_id, job.shot_id, job.manifest_id)
+        LEFT JOIN manju_domain.short_film_briefs brief ON brief.project_id = job.project_id
         WHERE (job.project_id, job.episode_id, manifest.script_version_id) = ($1, $1, $2)
+          AND (brief.project_id IS NULL OR manifest.shot_revision_id = (
+            SELECT revision.id FROM manju_domain.shot_revisions revision
+            WHERE (revision.project_id, revision.episode_id, revision.shot_id) = (job.project_id, job.episode_id, job.shot_id)
+            ORDER BY revision.revision DESC LIMIT 1
+          ))
       ), latest AS (
         SELECT DISTINCT ON (shot_id, kind) project_id, episode_id, shot_id, kind, state
         FROM scoped_jobs ORDER BY shot_id, kind, created_at DESC, id DESC

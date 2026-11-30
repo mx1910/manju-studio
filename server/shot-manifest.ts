@@ -43,7 +43,7 @@ async function referenceMedia(client: PoolClient, baseline: Baseline): Promise<R
 
 export async function compileShotManifest(
   client: PoolClient, baseline: Baseline, version: ScriptVersion, events: StoryEvent[],
-  previous: ShotManifest[], input: ManifestCompileInput & { purpose?: 'standalone' },
+  previous: ShotManifest[], input: ManifestCompileInput & { purpose?: 'standalone'; requireCurrentSource?: boolean },
 ): Promise<ShotManifest | null> {
   const { projectId, shot, source, assets } = baseline
   const sceneId = source.sceneId
@@ -64,7 +64,7 @@ export async function compileShotManifest(
 
   const stateSnapshot = await persistStorySnapshot(client, projectId, version, sceneId, events)
   const sourceImage = input.kind === 'video' && input.useApprovedImage
-    ? await pinApprovedVideoSource(client, projectId, shot.id) : undefined
+    ? await pinApprovedVideoSource(client, projectId, shot.id, input.requireCurrentSource ? revision.id : undefined) : undefined
   const snapshot: ExistingManifest = {
     ...baseline,
     schemaVersion: 1,

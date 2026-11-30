@@ -6,7 +6,7 @@ import type {
   Asset, AssetProfile, AssetType, AssetVersion, Project, ScriptMode, ScriptVersion,
   Shot, ShotAssetBinding, ShotManifest, SourceScript, User,
 } from '../shared/domain.ts'
-import { assetReferenceViewKinds, mediaStarterPromptLimit, outlineDuration, scriptDraftInputLimit } from '../shared/domain.ts'
+import { assetReferenceViewKinds, mediaStarterPromptLimit, outlineDuration, scriptDraftInputLimit, shortFilmCheckpointStages } from '../shared/domain.ts'
 import { assetImageJobsRouter } from './asset-image-jobs.ts'
 import { generateAssetRequirements } from './asset-requirements.ts'
 import { assetRevisionSuggestionRouter } from './asset-revision-suggestion.ts'
@@ -42,7 +42,9 @@ import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
 import {
   ensureShortFilmBriefConfirmed, readShortFilmBrief, saveShortFilmSeed, shortFilmBriefInput, shortFilmSceneBindings, shortFilmSeed,
 } from './short-film.ts'
+import { ensureShortFilmCheckpointReady } from './short-film-checkpoints.ts'
 import { proposeShortFilm, readShortFilmProposal } from './short-film-proposal.ts'
+import { shortFilmScriptRevisionRouter } from './short-film-script-revision.ts'
 import { confirmStoryEvent, snapshotStoryScene, storyEventInput, storySnapshotInput } from './story-world.ts'
 
 const columns = 'id, title, revision, created_at, updated_at, archived_at'
@@ -140,6 +142,7 @@ async function changeProject(
   id: string,
   userId: string,
   change: (record: ProjectState, client: PoolClient) => boolean | Promise<boolean>,
+  expectedRevision?: number,
 ): Promise<Project> {
   if (!uuid.safeParse(id).success) throw new HttpError(404, '找不到这个项目。')
   const changed = await transaction(async (client) => {
@@ -152,6 +155,9 @@ async function changeProject(
       return null
     }
     if (existing.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
+    if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+      throw new HttpError(409, '作品已有修改，请刷新后再操作。')
+    }
     const pendingSeries = await client.query(`
       SELECT 1 FROM manju_domain.drama_series WHERE series_id = $1 AND confirmed_at IS NULL
     `, [existing.id])
@@ -316,6 +322,7 @@ projectRouter.use('/:id', async (req, res, next) => {
   next()
 })
 projectRouter.use('/:id/canvas', directorCanvasRouter)
+projectRouter.use('/:id/short-film/script-suggestion', shortFilmScriptRevisionRouter)
 projectRouter.use('/:id/shots/:shotId/review', shotContinuityRouter)
 projectRouter.use('/:id/shots/:shotId/candidates', shotCandidatesRouter)
 projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
@@ -444,6 +451,28 @@ projectRouter.post('/:id/short-film/proposal', async (req, res) => {
   const { id: accountId } = res.locals.user as User
   await proposeShortFilm(id.data, accountId, revision, requestId, instruction)
   res.json(await readOwnedProject(id.data, accountId))
+})
+
+projectRouter.post('/:id/short-film/checkpoints', async (req, res) => {
+  const { stage, revision } = z.strictObject({
+    stage: z.enum(shortFilmCheckpointStages),
+    revision: z.number().int().min(0).max(2147483647),
+  }).parse(req.body)
+  const { id: accountId } = res.locals.user as User
+  const id = req.params.id
+  res.json(await changeProject(id, accountId, async (record, client) => {
+    if (!record.shortFilm) throw new HttpError(404, '这个项目没有短片需求。')
+    const confirmed = record.shortFilm.confirmedStages ?? []
+    if (confirmed.includes(stage)) return false
+    await ensureShortFilmCheckpointReady(client, id, record, stage, confirmed)
+    await client.query(`
+      INSERT INTO manju_domain.short_film_checkpoints (project_id, episode_id, script_version_id, stage)
+      VALUES ($1, $1, $2, $3)
+      ON CONFLICT (project_id, episode_id, script_version_id, stage) DO UPDATE
+      SET confirmed_at = EXCLUDED.confirmed_at
+    `, [id, record.approvedScriptId, stage])
+    return true
+  }, revision))
 })
 
 projectRouter.post('/:id/short-film/from-agent', async (req, res) => {
@@ -723,7 +752,9 @@ projectRouter.get('/:id/script/original', async (req, res) => {
 })
 
 projectRouter.post('/:id/script/versions', async (req, res) => {
-  const { text, baseVersionId } = z.object({ text: scriptText, baseVersionId: uuid }).parse(req.body)
+  const { text, baseVersionId, expectedRevision } = z.object({
+    text: scriptText, baseVersionId: uuid, expectedRevision: z.number().int().nonnegative().optional(),
+  }).parse(req.body)
   const user = res.locals.user as User
   res.status(201).json(await changeProject(req.params.id, user.id, (record) => {
     const { source } = record
@@ -732,7 +763,7 @@ projectRouter.post('/:id/script/versions', async (req, res) => {
     const version = { ...buildScriptVersion(source, 'edited', text), baseVersionId }
     record.versions.push(version)
     return true
-  }))
+  }, expectedRevision))
 })
 
 projectRouter.post('/:id/script/versions/:versionId/analysis', async (req, res) => {
@@ -785,21 +816,22 @@ projectRouter.post('/:id/shots/from-script', async (req, res) => {
     if (record.shortFilm && !record.shortFilm.confirmedAt && !current.length) {
       throw new HttpError(409, '请先确认短片需求，再生成分镜。')
     }
-    const legacyScenes = new Set(current.filter((shot) => !shot.sourceRange).map((shot) => shot.sceneId))
+    const guidedOutline = Boolean(record.shortFilm && record.source?.mode === 'outline')
+    // A planned outline scene keeps its original cuts when the duration rules change.
+    const plannedScenes = new Set(current.filter((shot) => guidedOutline || !shot.sourceRange).map((shot) => shot.sceneId))
+    if (guidedOutline && version.scenes.every(scene => plannedScenes.has(scene.id))) return false
     const sourceKey = ({ sceneId, sourceRange }: { sceneId: string; sourceRange?: Shot['sourceRange'] }) =>
       `${sceneId}/${sourceRange?.start}/${sourceRange?.end}`
     const covered = new Set(current.map(sourceKey))
     const brief = record.shortFilm?.confirmedAt ? record.shortFilm : undefined
-    const guidedOutline = record.shortFilm && record.source?.mode === 'outline'
     const sceneBrief = record.shortFilm?.shotMode === 'scene' ? record.shortFilm : undefined
-    const options = sceneBrief
-      ? { mode: 'short-film' as const, targetSeconds: sceneBrief.durationSeconds, oneShotPerScene: true }
-      : brief && record.source?.mode === 'idea' ? { mode: 'short-film' as const, targetSeconds: brief.durationSeconds }
-      : guidedOutline && version.kind === 'template' ? { mode: 'short-film' as const }
-      : guidedOutline && version.generation && brief ? { mode: 'short-film' as const, targetSeconds: brief.durationSeconds }
-        : undefined
+    const targetSeconds = sceneBrief?.durationSeconds
+      ?? (guidedOutline || record.source?.mode === 'idea' ? brief?.durationSeconds : undefined)
+    const options = targetSeconds !== undefined || (guidedOutline && version.kind === 'template')
+      ? { mode: 'short-film' as const, targetSeconds, oneShotPerScene: Boolean(sceneBrief), preferSceneTimings: guidedOutline }
+      : undefined
     const pending = planScriptShots(version, options)
-      .filter((shot) => !legacyScenes.has(shot.sceneId) && !covered.has(sourceKey(shot)))
+      .filter((shot) => !plannedScenes.has(shot.sceneId) && !covered.has(sourceKey(shot)))
     if (!pending.length) return false
 
     const initialBindings = record.shortFilm ? shortFilmSceneBindings(record, version.id, maxShotBindings) : undefined
@@ -899,7 +931,9 @@ projectRouter.post('/:id/shots/:shotId/archive', async (req, res) => {
 })
 
 projectRouter.patch('/:id/shots/:shotId', async (req, res) => {
-  const input = shotInput.parse(req.body)
+  const { expectedRevision, ...input } = shotInput.extend({
+    expectedRevision: z.number().int().nonnegative().optional(),
+  }).parse(req.body)
   const user = res.locals.user as User
   res.json(await changeProject(req.params.id, user.id, (record) => {
     const shot = findShot(record, req.params.shotId)
@@ -913,7 +947,7 @@ projectRouter.patch('/:id/shots/:shotId', async (req, res) => {
     bindingDetails(record, input.bindings)
     Object.assign(shot, input)
     return true
-  }))
+  }, expectedRevision))
 })
 
 projectRouter.post('/:id/shots/:shotId/manifests', async (req, res) => {
@@ -946,6 +980,7 @@ projectRouter.post('/:id/shots/:shotId/manifests', async (req, res) => {
     const manifest = await compileShotManifest(client, baseline, version, record.storyEvents ?? [], record.manifests, {
       ...input,
       ...(standalone ? { purpose: 'standalone' } : {}),
+      ...(record.shortFilm ? { requireCurrentSource: true } : {}),
     })
     if (!manifest) return false
     record.manifests.push(manifest)
@@ -1010,14 +1045,16 @@ projectRouter.post('/:id/assets', async (req, res) => {
 })
 
 projectRouter.post('/:id/assets/:assetId/versions', async (req, res) => {
-  const input = assetVersionInput.parse(req.body)
+  const { expectedRevision, ...input } = assetVersionInput.extend({
+    expectedRevision: z.number().int().nonnegative().optional(),
+  }).parse(req.body)
   const user = res.locals.user as User
   res.status(201).json(await changeProject(req.params.id, user.id, (record) => {
     const asset = findAsset(record, req.params.assetId)
     requireActiveAsset(asset)
     asset.versions.push(newAssetVersion(record, asset.type, input))
     return true
-  }))
+  }, expectedRevision))
 })
 
 projectRouter.post('/:id/assets/:assetId/approve', async (req, res) => {
