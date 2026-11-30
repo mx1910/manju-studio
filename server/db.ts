@@ -179,5 +179,9 @@ export async function migrate() {
       const starters = await readFile(new URL('./model/project-starters.sql', import.meta.url), 'utf8')
       await client.query(starters)
     })
+    await applyMigration(client, '037-drama-series', async () => {
+      const series = await readFile(new URL('./model/drama-series.sql', import.meta.url), 'utf8')
+      await client.query(series)
+    })
   })
 }

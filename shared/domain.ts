@@ -15,11 +15,62 @@ export interface ProjectSummary {
   createdAt: string
   updatedAt: string
   archivedAt?: string
-  mode?: 'short-film' | ProjectStarterMode
+  mode?: 'short-film' | 'series' | ProjectStarterMode
 }
 
 export type ProjectStarterMode = 'agent' | 'image' | 'video'
 export const mediaStarterPromptLimit = 4000
+export const seriesEpisodeCount = { min: 2, max: 20, default: 5 } as const
+
+export interface DramaSeriesOutline {
+  genre: string
+  audience: string
+  synopsis: string
+  world: string
+  characters: string
+}
+
+export interface DramaSeriesEpisode {
+  ordinal: number
+  title: string
+  synopsis: string
+  sourceText: string
+  projectId?: string
+  archivedAt?: string
+}
+
+export interface SeriesCreateInput {
+  requestId: string
+  title: string
+  sourceMode: 'idea' | 'import'
+  sourceText: string
+  episodeCount: number
+  durationSeconds: number
+  aspect: Shot['aspect']
+  visualStyle: string
+}
+
+export interface DramaSeriesSummary extends Pick<SeriesCreateInput,
+  'title' | 'episodeCount' | 'durationSeconds' | 'aspect' | 'visualStyle'> {
+  id: string
+  revision: number
+  updatedAt: string
+  archivedAt?: string
+  confirmedAt?: string
+}
+
+export interface DramaSeries extends DramaSeriesSummary, Pick<SeriesCreateInput, 'sourceMode' | 'sourceText'> {
+  outline: DramaSeriesOutline
+  episodes: DramaSeriesEpisode[]
+}
+
+export interface DramaSeriesDraftInput {
+  revision: number
+  title: string
+  outline: DramaSeriesOutline
+  episodes: Omit<DramaSeriesEpisode, 'projectId' | 'archivedAt'>[]
+  confirm?: boolean
+}
 
 export interface ShortFilmSeed {
   sourceMode: 'idea' | 'import'
@@ -460,6 +511,7 @@ export interface DirectorCanvasBoard {
 export interface Project extends ProjectSummary {
   shortFilm?: ShortFilmBrief
   starterShotId?: string
+  seriesEpisode?: { seriesId: string; ordinal: number }
   source: SourceScript | null
   versions: ScriptVersion[]
   approvedScriptId: string | null

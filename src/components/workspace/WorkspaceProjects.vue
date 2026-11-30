@@ -3,7 +3,7 @@ import { Archive, ArrowRight, Clapperboard, FolderOpen, LayoutDashboard, Search 
 import { computed, shallowRef } from 'vue'
 import type { ProjectSummary } from '../../../shared/domain'
 
-type Section = 'dramas' | 'canvases' | 'works' | 'asset-library'
+type Section = 'canvases' | 'works' | 'asset-library'
 type Destination = 'overview' | 'short-film' | 'director' | 'assets'
 
 const props = defineProps<{ section: Section; projects: ProjectSummary[]; archivedProjects: ProjectSummary[]; busy: boolean }>()
@@ -11,7 +11,6 @@ const emit = defineEmits<{ open: [id: string, destination?: Destination]; create
 const search = shallowRef('')
 const showArchived = shallowRef(false)
 const sections = {
-  dramas: { action: '继续制作', empty: '还没有单集。点击「新建单集」开始制作。', icon: Clapperboard, destination: 'short-film' },
   canvases: { action: '打开分镜画布', empty: '先创建作品，再打开它的分镜画布。', icon: LayoutDashboard, destination: 'director' },
   works: { action: '打开作品', empty: '还没有作品。点击「新建作品」开始创作。', icon: Clapperboard, destination: undefined },
   'asset-library': { action: '打开资产库', empty: '先创建作品，再为它添加资产。', icon: FolderOpen, destination: 'assets' },
@@ -19,14 +18,14 @@ const sections = {
 const current = computed(() => sections[props.section])
 const isWorks = computed(() => props.section === 'works')
 const list = computed(() => {
-  if (props.section === 'dramas') return props.projects.filter(project => project.mode === 'short-film')
+  if (props.section === 'canvases') return props.projects.filter(project => project.mode !== 'series')
   return isWorks.value && showArchived.value ? props.archivedProjects : props.projects
 })
 const normalize = (value: string) => value.trim().normalize('NFKC').toLocaleLowerCase('zh-CN')
 const query = computed(() => normalize(search.value))
 const visibleProjects = computed(() => query.value ? list.value.filter(({ title }) => normalize(title).includes(query.value)) : list.value)
 const date = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })
-const projectLabels = { agent: 'Agent', 'short-film': '剧情短片', image: '图片生成', video: '视频生成' }
+const projectLabels = { agent: 'Agent', 'short-film': '剧情短片', series: '剧情短剧', image: '图片生成', video: '视频生成' }
 const dateLabel = (item: ProjectSummary) => item.archivedAt
   ? `${date.format(new Date(item.archivedAt))}归档`
   : `${date.format(new Date(item.updatedAt))}更新`
@@ -57,7 +56,7 @@ function open(item: ProjectSummary) {
           <span class="project-mark"><component :is="current.icon" :size="20" :stroke-width="1.6" aria-hidden="true" /></span>
           <span class="project-info">
             <strong>{{ item.title }}</strong>
-            <small>{{ item.mode && section !== 'dramas' ? `${projectLabels[item.mode]} · ` : '' }}{{ dateLabel(item) }}</small>
+            <small>{{ item.mode ? `${projectLabels[item.mode]} · ` : '' }}{{ dateLabel(item) }}</small>
           </span>
           <span class="row-action">{{ current.action }}</span>
           <ArrowRight class="project-arrow" :size="16" aria-hidden="true" />

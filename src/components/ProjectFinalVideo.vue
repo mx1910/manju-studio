@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Download } from '@lucide/vue'
+import { Download, Play } from '@lucide/vue'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { FinalVideoPlan, Project } from '../../shared/domain.js'
 import { ApiError, api, json } from '../api'
@@ -7,6 +7,7 @@ import { ApiError, api, json } from '../api'
 const props = defineProps<{
   project: Pick<Project, 'id' | 'title' | 'revision' | 'approvedScriptId' | 'archivedAt'>
   busy: boolean
+  allowPreview?: boolean
 }>()
 const emit = defineEmits<{ openDirector: []; planChange: [plan: FinalVideoPlan | undefined]; exported: [planHash: string] }>()
 
@@ -61,10 +62,14 @@ function saveDownload(url: string, projectTitle: string) {
   anchor.click()
 }
 
-async function download() {
+async function makeVideo(downloadRequested: boolean) {
   const current = plan.value
   if (!canExport.value || !current) return
   const title = props.project.title
+  if (previewUrl.value) {
+    if (downloadRequested) saveDownload(previewUrl.value, title)
+    return
+  }
   const request = new AbortController()
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(260_000)])
   exportRequest = request
@@ -85,7 +90,7 @@ async function download() {
     if (exportRequest !== request) return
     if (!file.size) throw new Error('The returned MP4 was empty.')
     previewUrl.value = URL.createObjectURL(file)
-    saveDownload(previewUrl.value, title)
+    if (downloadRequested) saveDownload(previewUrl.value, title)
     emit('exported', current.hash)
   } catch (cause) {
     if (exportRequest !== request || request.signal.aborted) return
@@ -139,7 +144,10 @@ onBeforeUnmount(() => {
       </div>
       <div class="final-video-actions">
         <button type="button" class="button secondary" :disabled="busy || loading || exporting" @click="reload">刷新镜头</button>
-        <button type="button" class="button primary" :disabled="!canExport" @click="download">
+        <button v-if="allowPreview && !previewUrl" type="button" class="button secondary" :disabled="!canExport" @click="makeVideo(false)">
+          <Play :size="16" aria-hidden="true" /> 生成预览
+        </button>
+        <button type="button" class="button primary" :disabled="!canExport" @click="makeVideo(true)">
           <Download :size="16" aria-hidden="true" /> {{ exporting ? '正在合成…' : '导出 MP4' }}
         </button>
       </div>
@@ -147,7 +155,7 @@ onBeforeUnmount(() => {
     <p v-if="planError" class="feedback error" role="alert">{{ planError }}</p>
     <p v-if="exportError" class="feedback error" role="alert">{{ exportError }}</p>
     <template v-if="previewUrl">
-      <p class="feedback success" role="status">成片已生成，浏览器开始下载。</p>
+      <p class="feedback success" role="status">{{ allowPreview ? '成片已就绪，可以播放或下载。' : '成片已生成，浏览器开始下载。' }}</p>
       <video class="final-video-preview" :src="previewUrl" controls playsinline aria-label="成片预览" />
     </template>
     <p v-if="plan?.blockingMessage" class="muted final-video-progress">{{ plan.blockingMessage }}</p>

@@ -11,11 +11,12 @@ export interface ProjectRow {
   updated_at: Date
   archived_at?: Date | null
   is_short_film?: boolean
+  is_series?: boolean
   starter_mode?: ProjectStarterMode | null
 }
 
 export function projectSummary(row: ProjectRow): ProjectSummary {
-  const mode = row.is_short_film ? 'short-film' : row.starter_mode
+  const mode = row.is_series ? 'series' : row.is_short_film ? 'short-film' : row.starter_mode
   return {
     id: row.id,
     title: row.title,

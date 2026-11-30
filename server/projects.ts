@@ -106,10 +106,15 @@ const assetInput = assetVersionInput.extend({
 async function project(client: PoolClient, row: ProjectRow, state?: ProjectState): Promise<Project> {
   const record = state ?? await readProjectState(client, row.id)
   const starter = await readProjectStarter(client, row.id)
+  const { rows: [series] } = await client.query<{ is_series: boolean; series_id: string | null; ordinal: number | null }>(`
+    SELECT EXISTS(SELECT 1 FROM manju_domain.drama_series WHERE series_id = $1) AS is_series, episode.series_id, episode.ordinal
+    FROM (SELECT $1::uuid AS id) p LEFT JOIN manju_domain.drama_series_episodes episode ON episode.project_id = p.id
+  `, [row.id])
   return {
-    ...projectSummary({ ...row, is_short_film: Boolean(record.shortFilm), starter_mode: starter?.mode }),
+    ...projectSummary({ ...row, is_short_film: Boolean(record.shortFilm), is_series: series.is_series, starter_mode: starter?.mode }),
     ...record,
     ...(starter?.shot_id ? { starterShotId: starter.shot_id } : {}),
+    ...(series.series_id && series.ordinal ? { seriesEpisode: { seriesId: series.series_id, ordinal: series.ordinal } } : {}),
   }
 }
 
@@ -143,6 +148,10 @@ async function changeProject(
       return null
     }
     if (existing.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
+    const pendingSeries = await client.query(`
+      SELECT 1 FROM manju_domain.drama_series WHERE series_id = $1 AND confirmed_at IS NULL
+    `, [existing.id])
+    if (pendingSeries.rowCount) throw new HttpError(409, '请先确认短剧总纲，再管理制作资产。')
     const previous = await readProjectState(client, existing.id)
     const record = structuredClone(previous)
     if (!(await change(record, client))) return project(client, existing, previous)
@@ -327,8 +336,12 @@ projectRouter.get('/', async (req, res) => {
       SELECT 1 FROM manju_domain.short_film_briefs WHERE project_id = public.projects.id
     ) AS is_short_film, (
       SELECT mode FROM manju_domain.project_starters WHERE project_id = public.projects.id
-    ) AS starter_mode
-    FROM public.projects WHERE owner_id = $1 AND (archived_at IS NOT NULL) = $2 ORDER BY updated_at DESC, id DESC`,
+    ) AS starter_mode, EXISTS (
+      SELECT 1 FROM manju_domain.drama_series WHERE series_id = public.projects.id
+    ) AS is_series
+    FROM public.projects WHERE owner_id = $1 AND (archived_at IS NOT NULL) = $2
+      AND NOT EXISTS (SELECT 1 FROM manju_domain.drama_series_episodes WHERE project_id = public.projects.id)
+    ORDER BY updated_at DESC, id DESC`,
     [user.id, archived === 'true'],
   )
   res.json(rows.map(projectSummary))

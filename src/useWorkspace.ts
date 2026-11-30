@@ -1,12 +1,13 @@
 import { shallowRef } from 'vue'
 import { ApiConnectionError, ApiError, api, json } from './api'
-import type { Project, ProjectSummary, ShortFilmBriefInput, ShortFilmSeed, User } from '../shared/domain'
+import type { DramaSeries, DramaSeriesDraftInput, DramaSeriesSummary, Project, ProjectSummary, SeriesCreateInput, ShortFilmBriefInput, ShortFilmSeed, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
 export type WorkspaceSection = 'skills' | 'dramas' | 'canvases' | 'works' | 'asset-library'
 export type WorkspacePage = 'home' | WorkspaceSection | 'previsualization'
-export type ProjectPage = 'short-film' | 'agent' | 'media-generation' | 'overview' | 'script' | 'assets' | 'director' | 'tasks'
-export type StudioPage = WorkspacePage | ProjectPage | 'model-settings'
+export type SeriesPage = 'series-outline' | 'series-assets' | 'series-episodes'
+export type ProjectPage = 'short-film' | 'agent' | 'media-generation' | 'overview' | 'script' | 'assets' | 'director' | 'tasks' | 'episode-export'
+export type StudioPage = WorkspacePage | ProjectPage | SeriesPage | 'model-settings'
 export type HomePromptDraft = { mode: 'short-film' | 'agent' | 'image' | 'video'; text: string; filmSource: ShortFilmSeed['sourceMode'] }
 export type CreativeStarter = 'idea' | 'short-film' | 'blank'
 export type TextProvider = 'deepseek' | 'local-template'
@@ -21,6 +22,9 @@ export function useWorkspace() {
   const user = shallowRef<User | null>(null)
   const projects = shallowRef<ProjectSummary[]>([])
   const archivedProjects = shallowRef<ProjectSummary[]>([])
+  const seriesItems = shallowRef<DramaSeriesSummary[]>([])
+  const archivedSeries = shallowRef<DramaSeriesSummary[]>([])
+  const series = shallowRef<DramaSeries | null>(null)
   const project = shallowRef<Project | null>(null)
   const page = shallowRef<StudioPage>('home')
   const textProvider = shallowRef<TextProvider>('local-template')
@@ -36,6 +40,9 @@ export function useWorkspace() {
     user.value = null
     projects.value = []
     archivedProjects.value = []
+    seriesItems.value = []
+    archivedSeries.value = []
+    series.value = null
     project.value = null
     page.value = 'home'
     textProvider.value = 'local-template'
@@ -106,6 +113,7 @@ export function useWorkspace() {
 
   function remember(updated: Project) {
     project.value = updated
+    if (updated.seriesEpisode) return
     const { id, title, revision, createdAt, updatedAt, archivedAt, mode } = updated
     const summary = { id, title, revision, createdAt, updatedAt, ...(archivedAt ? { archivedAt } : {}), ...(mode ? { mode } : {}) }
     const active = projects.value.filter((item) => item.id !== id)
@@ -116,8 +124,103 @@ export function useWorkspace() {
 
   const openProject = (id: string, destination?: ProjectPage) => run(async () => {
     const opened = await api<Project>(`/projects/${id}`)
+    if (opened.mode === 'series') {
+      const current = await api<DramaSeries>(`/series/${id}`)
+      rememberSeries(current)
+      project.value = opened
+      page.value = destination === 'assets' && current.confirmedAt && !current.archivedAt ? 'series-assets' : seriesLanding(current)
+      return
+    }
     project.value = opened
     page.value = opened.archivedAt ? 'overview' : (destination ?? projectLanding(opened))
+  })
+
+  function rememberSeries(current: DramaSeries) {
+    series.value = current
+    const { id, title, revision, episodeCount, durationSeconds, aspect, visualStyle, updatedAt, archivedAt, confirmedAt } = current
+    const summary = { id, title, revision, episodeCount, durationSeconds, aspect, visualStyle, updatedAt, archivedAt, confirmedAt }
+    seriesItems.value = seriesItems.value.filter(item => item.id !== id)
+    archivedSeries.value = archivedSeries.value.filter(item => item.id !== id)
+    if (archivedAt) archivedSeries.value = [summary, ...archivedSeries.value]
+    else seriesItems.value = [summary, ...seriesItems.value]
+  }
+
+  function seriesLanding(current: DramaSeries): SeriesPage {
+    return current.confirmedAt && !current.archivedAt ? 'series-episodes' : 'series-outline'
+  }
+
+  const loadSeries = () => run(async () => {
+    const [active, archived] = await Promise.all([
+      api<DramaSeriesSummary[]>('/series'), api<DramaSeriesSummary[]>('/series?archived=true'),
+    ])
+    seriesItems.value = active
+    archivedSeries.value = archived
+  })
+
+  const openSeries = (id: string, destination?: SeriesPage) => run(async () => {
+    const [current, parent] = await Promise.all([api<DramaSeries>(`/series/${id}`), api<Project>(`/projects/${id}`)])
+    rememberSeries(current)
+    project.value = parent
+    page.value = current.confirmedAt && !current.archivedAt ? destination ?? seriesLanding(current) : 'series-outline'
+  })
+
+  const createSeries = (input: SeriesCreateInput) => run(async () => {
+    const created = await api<DramaSeries>('/series', json('POST', input))
+    const parent = await api<Project>(`/projects/${created.id}`)
+    rememberSeries(created)
+    remember(parent)
+    page.value = seriesLanding(created)
+  })
+
+  const saveSeries = (input: DramaSeriesDraftInput) => run(async () => {
+    const current = series.value
+    if (!current || current.archivedAt || current.confirmedAt) return
+    const saved = await api<DramaSeries>(`/series/${current.id}`, json('PATCH', input))
+    rememberSeries(saved)
+    const parent = project.value
+    if (parent?.id === saved.id) remember({ ...parent, revision: saved.revision, title: saved.title, updatedAt: saved.updatedAt })
+    if (saved.confirmedAt) page.value = 'series-assets'
+    notice.value = saved.confirmedAt ? `已建立 ${saved.episodeCount} 集。可先准备共享资产，再按集制作。` : '已保存剧本大纲。'
+  })
+
+  const archiveSeries = (id: string, archived: boolean) => run(async () => {
+    const parent = await api<Project>(`/projects/${id}/archive`, json('POST', { archived }))
+    remember(parent)
+    rememberSeries(await api<DramaSeries>(`/series/${id}`))
+    notice.value = archived ? '短剧已归档。' : '短剧已恢复。'
+  })
+
+  const openSeriesEpisode = (id: string, destination?: 'episode-export') => run(async () => {
+    const current = series.value
+    if (!current || current.archivedAt) return
+    const episode = await api<Project>(`/projects/${id}`)
+    if (episode.seriesEpisode?.seriesId !== current.id) throw new ApiError(404, '这集不属于当前短剧。')
+    project.value = episode
+    page.value = episode.archivedAt ? 'overview' : destination ?? (episode.approvedScriptId ? 'director' : 'script')
+    if (page.value === 'script' && !episode.versions.length) await generateShortFilmDraft(episode)
+    if (page.value === 'director') await prepareEpisodeShots(episode)
+  })
+
+  async function prepareEpisodeShots(episode: Project) {
+    const versionId = episode.approvedScriptId
+    if (!versionId || episode.shots.some(shot => shot.scriptVersionId === versionId)) return
+    remember(await api<Project>(`/projects/${episode.id}/shots/from-script`, json('POST', { versionId })))
+  }
+
+  const openEpisodeDirector = () => run(async () => {
+    const episode = project.value
+    if (!episode?.seriesEpisode || episode.archivedAt || !episode.approvedScriptId) return
+    page.value = 'director'
+    await prepareEpisodeShots(episode)
+  })
+
+  const importSeriesAssets = (ordinal: number, assetIds: string[]) => run(async () => {
+    const current = series.value
+    if (!current) return
+    const result = await api<{ importedAssets: number; importedVersions: number }>(
+      `/series/${current.id}/episodes/${ordinal}/shared-assets`, json('POST', { assetIds }),
+    )
+    notice.value = result.importedVersions ? `已把 ${result.importedVersions} 个资产版本导入第 ${ordinal} 集。` : '所选版本已在这一集的资产库中。'
   })
 
   function projectLanding(current: Project): ProjectPage {
@@ -287,5 +390,6 @@ export function useWorkspace() {
   }
 
   return { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-    openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, mutate, navigate }
+    openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, mutate, navigate,
+    series, seriesItems, archivedSeries, loadSeries, openSeries, createSeries, saveSeries, archiveSeries, openSeriesEpisode, openEpisodeDirector, importSeriesAssets }
 }

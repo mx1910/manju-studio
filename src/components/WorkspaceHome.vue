@@ -23,7 +23,7 @@ const chapterLinks = [
   { page: 'skills', label: '创作模板', icon: Puzzle },
   { page: 'previsualization', label: '3D 预演台', icon: Box },
 ] as const
-const projectLabels = { agent: 'Agent', 'short-film': '剧情短片', image: '图片生成', video: '视频生成' }
+const projectLabels = { agent: 'Agent', 'short-film': '剧情短片', series: '剧情短剧', image: '图片生成', video: '视频生成' }
 
 watch(() => props.showAdvanced, async open => {
   if (!open) return

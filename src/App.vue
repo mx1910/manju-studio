@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Clapperboard, Film, Layers3, LayoutDashboard, ListChecks, NotebookPen, Sparkles, WandSparkles } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, Clapperboard, Download, Film, Layers3, LayoutDashboard, ListChecks, NotebookPen, Sparkles, WandSparkles } from '@lucide/vue'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
 import AccountMenu from './components/AccountMenu.vue'
@@ -11,13 +11,18 @@ import ShortFilmStudio from './components/ShortFilmStudio.vue'
 import AgentStudio from './components/AgentStudio.vue'
 import MediaGenerationStudio from './components/MediaGenerationStudio.vue'
 import ProjectOverview from './components/ProjectOverview.vue'
+import ProjectFinalVideo from './components/ProjectFinalVideo.vue'
 import ScriptStudio from './components/ScriptStudio.vue'
 import AssetStudio from './components/AssetStudio.vue'
 import DirectorStudio from './components/DirectorStudio.vue'
 import GenerationTaskCenter from './components/GenerationTaskCenter.vue'
 import ModelSettings from './components/ModelSettings.vue'
+import SeriesLibrary from './components/series/SeriesLibrary.vue'
+import SeriesWorkflowHeader from './components/series/SeriesWorkflowHeader.vue'
+import SeriesOutline from './components/series/SeriesOutline.vue'
+import SeriesEpisodes from './components/series/SeriesEpisodes.vue'
 import { useWorkspace } from './useWorkspace'
-import type { CreativeStarter, ProjectPage, StudioPage, WorkspaceSection } from './useWorkspace'
+import type { CreativeStarter, ProjectPage, SeriesPage, StudioPage, WorkspaceSection } from './useWorkspace'
 import { ApiError, api, json } from './api'
 import type {
   AddAssetInput, AddScriptInput, AssetReferenceUpgradeInput, AssetVersionInput, AssetVersionReference, CreateShotInput,
@@ -25,7 +30,8 @@ import type {
 } from '../shared/domain'
 
 const { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-  openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, mutate, navigate } = useWorkspace()
+  openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, mutate, navigate,
+  series, seriesItems, archivedSeries, loadSeries, openSeries, createSeries, saveSeries, archiveSeries, openSeriesEpisode, openEpisodeDirector, importSeriesAssets } = useWorkspace()
 const sections = [
   { id: 'short-film', label: '剧情短片', description: '从创作需求开始，按步骤完成一集短片。', icon: Clapperboard },
   { id: 'agent', label: 'Agent', description: '查看本地策划、编剧和审阅流程生成的剧本草稿。', icon: Sparkles },
@@ -35,9 +41,15 @@ const sections = [
   { id: 'assets', label: '资产工作室', description: '维护角色、外观、场景、道具和画风。', icon: Layers3 },
   { id: 'director', label: '导演工作室', description: '编辑镜头、绑定资产版本并保存镜头生产清单。', icon: Film },
   { id: 'tasks', label: '任务与账户', description: '查看项目的生成任务、额度和账户信息。', icon: ListChecks },
+  { id: 'episode-export', label: '预览与导出', description: '预览并下载本集成片。', icon: Download },
 ] as const
+const episodeContext = computed(() => project.value?.seriesEpisode?.seriesId === series.value?.id ? project.value?.seriesEpisode : undefined)
 const projectSections = computed(() => sections.filter(section => {
   const mode = project.value?.mode
+  if (episodeContext.value) {
+    return ['script', 'director', 'episode-export', 'assets', 'tasks', 'overview'].includes(section.id)
+  }
+  if (section.id === 'episode-export') return false
   if (section.id === 'short-film') return Boolean(project.value?.shortFilm)
   if (section.id === 'agent') return mode === 'agent'
   if (section.id === 'media-generation') return mode === 'image' || mode === 'video'
@@ -46,9 +58,17 @@ const projectSections = computed(() => sections.filter(section => {
 const activeSection = computed(() => projectSections.value.find((section) => section.id === page.value))
 const pageHeading = computed(() => page.value === 'media-generation'
   ? (project.value?.mode === 'video' ? '视频生成' : '图片生成') : activeSection.value?.label)
-const workspaceSections: readonly WorkspaceSection[] = ['skills', 'dramas', 'canvases', 'works', 'asset-library']
+const workspaceSections: readonly Exclude<WorkspaceSection, 'dramas'>[] = ['skills', 'canvases', 'works', 'asset-library']
 const workspaceSection = computed(() => workspaceSections.find(section => section === page.value))
+const singleFilms = computed(() => projects.value.filter(item => item.mode === 'short-film'))
+const seriesPages: readonly SeriesPage[] = ['series-outline', 'series-assets', 'series-episodes']
+const seriesPage = computed(() => seriesPages.find(stage => stage === page.value))
+const seriesStage = computed(() => seriesPage.value ?? (episodeContext.value && activeSection.value ? 'series-episodes' : undefined))
+const episodeSectionLabels: Partial<Record<ProjectPage, string>> = {
+  script: '本集剧本', director: '本集分镜', 'episode-export': '预览与导出', assets: '本集资产', tasks: '生成任务', overview: '本集信息',
+}
 const canvasUnsaved = shallowRef(false)
+const seriesUnsaved = shallowRef(false)
 const focusedShot = shallowRef<string>()
 const directorStart = shallowRef<'editor' | 'canvas'>('editor')
 const showAdvancedEntry = shallowRef(false)
@@ -61,19 +81,31 @@ watch(page, destination => {
     directorStart.value = 'editor'
   }
   if (destination !== 'home') showAdvancedEntry.value = false
+  if (destination === 'dramas') void loadSeries()
+  window.scrollTo(0, 0)
 })
 
-function confirmCanvasExit() {
-  return page.value !== 'director' || !canvasUnsaved.value
-    || window.confirm('当前画布有未保存的改动。是否放弃改动并离开？')
+function confirmLeave() {
+  if (page.value === 'director' && canvasUnsaved.value) return window.confirm('当前画布有未保存的改动。是否放弃改动并离开？')
+  if (page.value === 'series-outline' && seriesUnsaved.value) return window.confirm('剧本大纲有未保存的改动。是否离开？')
+  return true
 }
 
 function navigateTo(destination: StudioPage) {
-  if (destination === page.value || confirmCanvasExit()) navigate(destination)
+  if (destination === page.value || !confirmLeave()) return
+  if (destination === 'director' && episodeContext.value) void openEpisodeDirector()
+  else navigate(destination)
+}
+
+function goSeriesStage(destination: SeriesPage) {
+  if (page.value === destination || !series.value || !confirmLeave()) return
+  if (destination !== 'series-outline' && (!series.value.confirmedAt || series.value.archivedAt)) return
+  if (project.value?.id === series.value.id) navigate(destination)
+  else void openSeries(series.value.id, destination)
 }
 
 function startCreative(mode: CreativeStarter, seed?: string) {
-  if (!confirmCanvasExit()) return
+  if (!confirmLeave()) return
   if (mode === 'blank') {
     showAdvancedEntry.value = true
   } else {
@@ -84,7 +116,7 @@ function startCreative(mode: CreativeStarter, seed?: string) {
 }
 
 async function openWorkspaceProject(id: string, destination?: ProjectPage) {
-  if (!confirmCanvasExit()) return
+  if (!confirmLeave()) return
   const fromCanvasLibrary = page.value === 'canvases' && destination === 'director'
   await openProject(id, destination)
   if (project.value?.id === id && page.value === 'director') {
@@ -93,7 +125,7 @@ async function openWorkspaceProject(id: string, destination?: ProjectPage) {
 }
 
 function leaveAccount() {
-  if (confirmCanvasExit()) void signOut()
+  if (confirmLeave()) void signOut()
 }
 
 function openGenerationShot(shotId: string) {
@@ -167,7 +199,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
   <main v-if="loading" class="boot" aria-live="polite">正在打开片场工作台…</main>
   <AuthPage v-else-if="!user" :busy="busy" :error="error" @submit="authenticate" @clear-error="error = ''" />
   <div v-else class="workspace">
-    <WorkspaceRail :page="page" :busy="busy" @navigate="navigateTo">
+    <WorkspaceRail :page="seriesStage ? 'dramas' : page" :busy="busy" @navigate="navigateTo">
       <AccountMenu :display-name="user.displayName" :busy="busy" :model-settings="desktopModelSettings"
         :settings-active="page === 'model-settings'" @settings="navigateTo('model-settings')" @sign-out="leaveAccount" />
     </WorkspaceRail>
@@ -179,25 +211,40 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
       </div>
       <WorkspaceHome v-if="page === 'home'" v-model="homeDraft" :projects="projects" :busy="busy" :show-advanced="showAdvancedEntry"
         @submit="createFromPrompt" @create="createProject" @open="openWorkspaceProject" @navigate="navigateTo" />
+      <SeriesLibrary v-else-if="page === 'dramas'" :items="seriesItems" :archived="archivedSeries" :busy="busy" :single-films="singleFilms"
+        @create="createSeries" @open="openSeries" @open-single="openWorkspaceProject" @archive="archiveSeries" />
       <WorkspaceSections v-else-if="workspaceSection" :key="workspaceSection" :section="workspaceSection"
         :projects="projects" :archived-projects="archivedProjects" :busy="busy"
         @open="openWorkspaceProject" @start="startCreative" />
       <PrevisualizationBox v-else-if="page === 'previsualization'" />
       <ModelSettings v-else-if="page === 'model-settings' && desktopModelSettings" />
-      <template v-else-if="project && activeSection">
-        <header class="studio-header">
+      <template v-else-if="project && (activeSection || seriesPage)">
+        <SeriesWorkflowHeader v-if="series && seriesStage" :series="series" :current="seriesStage" :busy="busy"
+          @go="goSeriesStage" @back="navigateTo('dramas')" />
+        <header v-else-if="activeSection" class="studio-header">
           <button class="breadcrumb" type="button" :disabled="busy" @click="navigateTo('works')"><ArrowLeft :size="15" aria-hidden="true" /> 作品</button>
           <span class="studio-project">{{ project.title }}</span>
           <h1>{{ pageHeading }}</h1>
           <p>{{ activeSection.description }}</p>
         </header>
-        <nav class="studio-nav" aria-label="项目内制作导航">
+        <div v-if="episodeContext && !seriesPage" class="episode-work-heading">
+          <button class="breadcrumb" type="button" :disabled="busy" @click="goSeriesStage('series-episodes')">
+            <ArrowLeft :size="15" aria-hidden="true" /> 返回剧集列表
+          </button>
+          <h2>第 {{ episodeContext.ordinal }} 集 · {{ project.title }}</h2>
+        </div>
+        <nav v-if="!seriesPage" class="studio-nav" :aria-label="episodeContext ? '本集制作导航' : '项目内制作导航'">
           <button v-for="section in projectSections" :key="section.id" type="button"
             :aria-current="page === section.id ? 'page' : undefined"
-            :disabled="busy || Boolean(project.archivedAt && section.id !== 'overview')" @click="navigateTo(section.id)">
-            <component :is="section.icon" :size="16" aria-hidden="true" /> {{ section.label }}
+            :disabled="busy || Boolean(project.archivedAt && section.id !== 'overview')
+              || Boolean(episodeContext && section.id === 'director' && !project.approvedScriptId)" @click="navigateTo(section.id)">
+            <component :is="section.icon" :size="16" aria-hidden="true" /> {{ (episodeContext && episodeSectionLabels[section.id]) || section.label }}
           </button>
         </nav>
+        <SeriesOutline v-if="page === 'series-outline' && series" :key="series.id" :series="series" :busy="busy"
+          @dirty="seriesUnsaved = $event" @save="saveSeries" @next="goSeriesStage('series-assets')" />
+        <SeriesEpisodes v-if="page === 'series-episodes' && series" :key="series.id" :series="series" :assets="project.assets" :busy="busy"
+          @open="openSeriesEpisode" @reuse="importSeriesAssets" @assets="goSeriesStage('series-assets')" />
         <ShortFilmStudio v-if="page === 'short-film' && project.shortFilm" :key="project.id" :project="project" :busy="busy"
           @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="createShots"
           @navigate="navigateTo" />
@@ -206,11 +253,26 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           @prepare="(shotId, kind) => compileManifest({ shotId, input: { kind } })" @create="navigateTo('home')" />
         <ProjectOverview v-if="page === 'overview'" :key="project.id" :project="project" :busy="busy"
           @navigate="navigateTo" @archive="setProjectArchive" />
-        <ScriptStudio v-if="page === 'script'" :key="project.id" :project="project" :busy="busy" :text-provider="textProvider"
+        <div v-if="page === 'script' && episodeContext && !project.versions.length" class="episode-step-actions">
+          <p v-if="busy" class="muted" role="status">正在准备本集剧本…</p>
+          <button v-else class="button primary" type="button" :disabled="busy" @click="resumeShortFilm">继续准备本集剧本</button>
+        </div>
+        <div v-if="page === 'script' && episodeContext && project.approvedScriptId" class="episode-step-actions">
+          <button class="button primary" type="button" :disabled="busy" @click="navigateTo('director')">
+            进入本集分镜 <ArrowRight :size="16" aria-hidden="true" />
+          </button>
+        </div>
+        <ScriptStudio v-if="page === 'script' && (!episodeContext || project.versions.length)" :key="project.id" :project="project" :busy="busy" :text-provider="textProvider"
           @add-script="addScript" @resume-script="resumeScript" @import-file="importFile" @add-version="addScriptVersion"
           @analyze="analyzeScript" @suggest="suggestScript" @decide-suggestion="decideScriptSuggestion"
           @approve="approveScript" @create-shots="createShots" />
-        <AssetStudio v-if="page === 'assets'" :key="project.id" :project="project" :busy="busy" :refresh-project="refreshProject"
+        <div v-if="page === 'series-assets'" class="episode-step-actions">
+          <p class="muted">在这里准备整部短剧共用的角色、场景和道具。批准的版本可在分集制作时选用。</p>
+          <button class="button primary" type="button" :disabled="busy" @click="goSeriesStage('series-episodes')">
+            进入分集视频 <ArrowRight :size="16" aria-hidden="true" />
+          </button>
+        </div>
+        <AssetStudio v-if="page === 'assets' || page === 'series-assets'" :key="project.id" :project="project" :busy="busy" :refresh-project="refreshProject"
           @add-asset="addAsset" @add-version="addAssetVersion" @extract-requirements="extractAssetRequirements"
           @approve="approveAsset" @select-approved="selectApprovedAsset" @upgrade-references="upgradeAssetReferences"
           @set-archived="setAssetArchived" @upload-media="uploadMedia" />
@@ -221,6 +283,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           @record-story-event="recordStoryEvent" @canvas-unsaved="canvasUnsaved = $event" />
         <GenerationTaskCenter v-if="page === 'tasks'" :key="project.id" :project="project" :user="user" :busy="busy"
           @open-shot="openGenerationShot" @update-profile="updateProfile" />
+        <ProjectFinalVideo v-if="page === 'episode-export'" :key="project.id" :project="project" :busy="busy" allow-preview
+          @open-director="navigateTo(project?.approvedScriptId ? 'director' : 'script')" />
       </template>
     </main>
   </div>

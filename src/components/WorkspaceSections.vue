@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { Clapperboard, Folder, LayoutDashboard, Plus, Puzzle, Shapes } from '@lucide/vue'
+import { Folder, LayoutDashboard, Plus, Puzzle, Shapes } from '@lucide/vue'
 import { computed } from 'vue'
 import type { ProjectSummary } from '../../shared/domain'
 import SkillPresets from './workspace/SkillPresets.vue'
 import WorkspaceProjects from './workspace/WorkspaceProjects.vue'
 
-type ProjectSection = 'dramas' | 'canvases' | 'works' | 'asset-library'
+type ProjectSection = 'canvases' | 'works' | 'asset-library'
 type Destination = 'overview' | 'short-film' | 'director' | 'assets'
 
 const props = defineProps<{
@@ -21,14 +21,11 @@ const emit = defineEmits<{
 
 const sections = {
   skills: { label: 'Skill', description: '选择创作模板，在灵感页修改提示词后开始创作。', icon: Puzzle },
-  dramas: { label: '短剧', description: '从一句话或完整剧本开始制作单集，依次完成剧本、分镜和成片。', icon: Clapperboard },
   canvases: { label: '画布', description: '打开作品的分镜画布，排布镜头并关联角色、场景和道具。', icon: LayoutDashboard },
   works: { label: '作品', description: '继续制作项目，或查看已归档的作品。', icon: Shapes },
   'asset-library': { label: '资产', description: '选择一部作品，管理它的角色、场景、道具和参考素材。', icon: Folder },
 } as const
 const current = computed(() => sections[props.section])
-const canStartInHeader = computed(() => props.section === 'dramas' || props.section === 'works')
-const startMode = computed(() => props.section === 'dramas' ? 'short-film' : 'blank')
 </script>
 
 <template>
@@ -39,9 +36,8 @@ const startMode = computed(() => props.section === 'dramas' ? 'short-film' : 'bl
         <h1 id="workspace-section-title">{{ current.label }}</h1>
         <p>{{ current.description }}</p>
       </div>
-      <button v-if="canStartInHeader" class="button primary" type="button" :disabled="busy" @click="emit('start', startMode)">
-        <Plus :size="17" aria-hidden="true" />
-        {{ section === 'dramas' ? '新建单集' : '新建作品' }}
+      <button v-if="section === 'works'" class="button primary" type="button" :disabled="busy" @click="emit('start', 'blank')">
+        <Plus :size="17" aria-hidden="true" /> 新建作品
       </button>
     </header>
 

@@ -14,6 +14,7 @@ import { enqueueExistingImages } from './media.ts'
 import { mediaStorage } from './media-storage.ts'
 import { startMediaTransfers } from './media-transfer.ts'
 import { projectRouter } from './projects.ts'
+import { seriesRouter } from './series.ts'
 import { textProvider } from './text-model.ts'
 
 const app = express()
@@ -43,6 +44,7 @@ app.get('/api/config', requireUser, (_req, res) => {
 if (desktopModelSettingsEnabled) app.use('/api/desktop-settings/models', requireUser, desktopModelSettingsRouter)
 app.use('/api/provider-media/agnes', agnesMediaRouter)
 app.use('/api/projects', requireUser, projectRouter)
+app.use('/api/series', requireUser, seriesRouter)
 app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
 app.use(handleError)
 
