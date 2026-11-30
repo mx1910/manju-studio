@@ -6,7 +6,7 @@ import { signedAgnesMediaUrl } from './agnes-media.ts'
 import {
   agnesVideoModelOptions, agnesVideoReferences, downloadAgnesVideo, readAgnesVideoStatus, submitAgnesVideo,
 } from './agnes-video-provider.ts'
-import { AgnesOutputError, agnesVideoPollWindowMs, imageModelConfig, isAgnesSubmissionRefused, videoModelConfigs } from './agnes.ts'
+import { AgnesHttpError, AgnesOutputError, agnesVideoPollWindowMs, imageModelConfig, isAgnesSubmissionRefused, videoModelConfigs } from './agnes.ts'
 import type { MediaModelConfig } from './agnes.ts'
 import { pool } from './db.ts'
 import { saveGeneratedVideo } from './generated-video.ts'
@@ -58,6 +58,10 @@ function failBeforeSubmission(job: ClaimedJob) {
 }
 
 async function handleSubmissionError(job: ClaimedJob, error: unknown) {
+  const diagnosis = error instanceof AgnesHttpError ? `HTTP ${error.status}`
+    : error instanceof AgnesOutputError ? error.message
+      : error instanceof Error ? error.name : 'Unknown error'
+  console.warn('Media provider submission failed', { jobId: job.jobId, diagnosis })
   if (isAgnesSubmissionRefused(error)) {
     await finishGenerationJob(job, { state: 'failed', actualUnits: 0, failureCode: 'execution_failed' })
     return
@@ -151,7 +155,10 @@ async function pollVideo(job: ClaimedJob, manifest: ShotManifest, modelId: strin
     }
     bytes = await downloadAgnesVideo(modelId, taskId, status.url, AbortSignal.timeout(videoRequestMs))
   } catch (error) {
-    if (error instanceof AgnesOutputError) return markProviderGenerationUncertain(job)
+    if (error instanceof AgnesOutputError) {
+      console.warn('Video provider output could not be saved', { jobId: job.jobId, diagnosis: error.message })
+      return markProviderGenerationUncertain(job)
+    }
     return deferProviderPolling(job, 15_000)
   }
   await finishGenerationJob(job, { state: 'succeeded', actualUnits: reservedUnits }, async (client) => {

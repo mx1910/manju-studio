@@ -5,6 +5,7 @@ import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type { GenerationJob, ShotLocalImageEdit, User } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
+import { agnesVideoPollWindowMs, videoModelConfigs } from './agnes.ts'
 import { recordProjectEvent } from './audit.ts'
 import { transaction } from './db.ts'
 import { knownLocalApprovalQuery, releaseGenerationReservation } from './generation-worker.ts'
@@ -88,6 +89,7 @@ function view(row: JobRow): GenerationJob {
     actualUnits: row.actual_units,
     createdAt: row.created_at.toISOString(),
     canCancel: canCancel(row),
+    ...(row.kind === 'video' && row.state === 'uncertain' && row.external_task_id ? { canRecheck: true } : {}),
     ...(row.failure_code ? { failureCode: row.failure_code } : {}),
     ...(row.media_result ? row.kind === 'image' ? { imageResult: row.media_result } : { videoResult: row.media_result } : {}),
   }
@@ -287,6 +289,45 @@ generationJobsRouter.post('/:jobId/cancel', async (req, res) => {
       action: 'generation.cancelled', subjectId: jobId, facts: { manifestId: record.manifest_id },
     })
     return view(cancelled)
+  })
+  res.json(job)
+})
+
+generationJobsRouter.post('/:jobId/recheck', async (req, res) => {
+  const { id: userId } = res.locals.user as User
+  const ids = z.object({ id: uuid, jobId: uuid }).safeParse(req.params)
+  if (!ids.success) throw new HttpError(404, '找不到这个任务。')
+  z.strictObject({}).parse(req.body)
+  const { id: projectId, jobId } = ids.data
+  const job = await transaction(async client => {
+    await requireOwner(client, projectId, userId, true)
+    const { rows: [record] } = await client.query<JobRow & { provider_id: string; model_id: string }>(`
+      SELECT job.*, approval.provider_id, approval.model_id
+      FROM manju_domain.generation_jobs job
+      JOIN manju_domain.generation_job_approvals approval
+        ON (approval.project_id, approval.job_id) = (job.project_id, job.id)
+      WHERE (job.project_id, job.id, job.requested_by) = ($1, $2, $3)
+      FOR UPDATE OF job
+    `, [projectId, jobId, userId])
+    if (!record) throw new HttpError(404, '找不到这个任务。')
+    if (record.kind !== 'video' || !record.external_task_id || !['uncertain', 'running'].includes(record.state)) {
+      throw new HttpError(409, '当前任务没有可重新取回的视频回执。')
+    }
+    if (!videoModelConfigs.some(config => config.providerId === record.provider_id && config.modelId === record.model_id)) {
+      throw new HttpError(409, '请先恢复提交任务时使用的视频服务和模型。')
+    }
+    if (record.state === 'running') return view(record)
+    // Keep the original receipt and reservation so the worker only queries that video.
+    const { rows: [scheduled] } = await client.query<JobRow>(`
+      UPDATE manju_domain.generation_jobs
+      SET state = 'running', lease_token = $3, lease_expires_at = clock_timestamp(),
+          provider_poll_until = clock_timestamp() + ($4::double precision * interval '1 millisecond')
+      WHERE project_id = $1 AND id = $2 RETURNING ${jobColumns}
+    `, [projectId, jobId, randomUUID(), agnesVideoPollWindowMs])
+    await recordProjectEvent(client, projectId, userId, {
+      action: 'generation.recheck_requested', subjectId: jobId, facts: { manifestId: record.manifest_id },
+    })
+    return view(scheduled)
   })
   res.json(job)
 })

@@ -9,7 +9,7 @@ const emit = defineEmits<{ resultReady: []; usageChanged: [] }>()
 const plan = shallowRef<ShotImagePlan | ShotVideoPlan>()
 const checking = shallowRef(false)
 const submitting = shallowRef(false)
-const cancelling = shallowRef(false)
+const jobAction = shallowRef<'cancel' | 'recheck' | ''>('')
 const submittedSinceCheck = shallowRef(false)
 const retrySourceJobId = shallowRef<string>()
 const error = shallowRef('')
@@ -115,7 +115,7 @@ function scheduleJobPoll() {
   clearTimeout(pollTimer)
   const state = latestJob.value?.state
   const elapsed = Date.now() - pollingStartedAt
-  if (!request.signal.aborted && !cancelling.value && pollingStartedAt && elapsed < jobTrackingMs
+  if (!request.signal.aborted && !jobAction.value && pollingStartedAt && elapsed < jobTrackingMs
     && (state === 'queued' || state === 'running')) {
     pollTimer = window.setTimeout(pollJob, elapsed < 120_000 ? 2_000 : 8_000)
   }
@@ -140,7 +140,7 @@ async function pollJob() {
 }
 
 async function loadLatestJob() {
-  if (loadingJob.value || submitting.value || cancelling.value || request.signal.aborted) return
+  if (loadingJob.value || submitting.value || jobAction.value || request.signal.aborted) return
   loadingJob.value = true
   clearTimeout(pollTimer)
   const version = ++jobRequestVersion
@@ -159,30 +159,39 @@ async function loadLatestJob() {
   }
 }
 
-async function cancelLatestJob() {
+async function updateLatestJob(action: 'cancel' | 'recheck') {
   const job = latestJob.value
-  if (!job?.canCancel || props.archived || props.busy || loadingJob.value || submitting.value
-    || cancelling.value || request.signal.aborted) return
-  cancelling.value = true
+  const recheck = action === 'recheck'
+  if (!job || !(recheck ? job.canRecheck : job.canCancel) || props.archived || props.busy || loadingJob.value
+    || submitting.value || jobAction.value || request.signal.aborted) return
+  const expectedState = recheck ? 'running' : 'cancelled'
+  jobAction.value = action
   jobError.value = ''
   clearTimeout(pollTimer)
   const version = ++jobRequestVersion
   try {
-    const cancelled = await requestJob<GenerationJob>(`${jobsPath}/${encodeURIComponent(job.id)}/cancel`, json('POST', {}))
-    if (cancelled.id !== job.id || !belongsToManifest(cancelled) || cancelled.state !== 'cancelled') {
-      throw new ApiError(409, '取消回执与当前任务不一致。')
+    const updated = await requestJob<GenerationJob>(`${jobsPath}/${encodeURIComponent(job.id)}/${action}`, json('POST', {}))
+    if (updated.id !== job.id || !belongsToManifest(updated) || updated.state !== expectedState) {
+      throw new ApiError(409, '回执与当前任务不一致。')
     }
-    if (!request.signal.aborted && version === jobRequestVersion) latestJob.value = cancelled
+    if (!request.signal.aborted && version === jobRequestVersion) {
+      latestJob.value = updated
+      if (recheck) pollingStartedAt = Date.now()
+    }
   } catch (cause) {
     if (request.signal.aborted || version !== jobRequestVersion) return
     const current = await readExactJob(job.id).catch(() => undefined)
     if (request.signal.aborted || version !== jobRequestVersion) return
-    if (current) latestJob.value = current
-    if (current?.state !== 'cancelled') {
-      jobError.value = cause instanceof ApiError ? cause.message : '暂时无法确认任务是否已取消。'
+    if (current) {
+      latestJob.value = current
+      if (recheck && current.state === 'running') pollingStartedAt = Date.now()
+    }
+    if (current?.state !== expectedState && !(recheck && current?.state === 'succeeded')) {
+      jobError.value = cause instanceof ApiError ? cause.message
+        : recheck ? '暂时无法确认取回请求，请刷新任务状态。' : '暂时无法确认任务是否已取消。'
     }
   } finally {
-    cancelling.value = false
+    jobAction.value = ''
     if (version === jobRequestVersion) scheduleJobPoll()
   }
 }
@@ -200,7 +209,7 @@ function pendingRequestId(key: string) {
 }
 
 async function checkPlan(retryJobId?: string) {
-  if (props.archived || props.busy || checking.value || submitting.value || cancelling.value) return
+  if (props.archived || props.busy || checking.value || submitting.value || jobAction.value) return
   checking.value = true
   error.value = ''
   plan.value = undefined
@@ -225,7 +234,7 @@ function checkRetryPlan() {
 
 async function confirmGeneration(model: ShotImagePlan['models'][number]) {
   const expectedUnits = model.estimatedUnits
-  if (props.archived || props.busy || checking.value || submitting.value || cancelling.value || submittedSinceCheck.value || !plan.value
+  if (props.archived || props.busy || checking.value || submitting.value || jobAction.value || submittedSinceCheck.value || !plan.value
     || model.incompatibilities.length || expectedUnits === null || availableUnits.value === null
     || BigInt(expectedUnits) > availableUnits.value) return
   const { providerId, modelId } = model
@@ -262,8 +271,8 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
 
 <template>
   <section v-if="!archived || latestJob || jobError" class="generation-plan"
-    :aria-label="`${outputLabel}生成`" :aria-busy="checking || submitting || cancelling">
-    <button v-if="!archived" type="button" class="button secondary" :disabled="busy || checking || submitting || cancelling" @click="checkPlan()">
+    :aria-label="`${outputLabel}生成`" :aria-busy="checking || submitting || Boolean(jobAction)">
+    <button v-if="!archived" type="button" class="button secondary" :disabled="busy || checking || submitting || Boolean(jobAction)" @click="checkPlan()">
       <component :is="outputIcon" :size="15" aria-hidden="true" />
       {{ checking ? '正在检查…' : `检查${outputLabel}生成条件` }}
     </button>
@@ -305,7 +314,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
             预计用量 {{ unitsFormat.format(model.estimatedUnits) }} 单位，账户可用额度不足。
           </p>
           <button v-else-if="model.estimatedUnits !== null" type="button" class="button secondary confirm-generation"
-            :disabled="busy || submitting || cancelling || submittedSinceCheck" @click="confirmGeneration(model)">
+            :disabled="busy || submitting || Boolean(jobAction) || submittedSinceCheck" @click="confirmGeneration(model)">
             确认生成 · {{ model.estimatedUnits }} 单位
           </button>
           <p v-else>当前未提供用量估算。</p>
@@ -326,14 +335,18 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
         <a v-if="autoCheck" class="result-download" :href="resultUrl" download>下载{{ outputLabel }}</a>
       </figure>
       <button v-if="!archived && latestJob?.canCancel" type="button" class="button secondary"
-        :disabled="busy || loadingJob || submitting || cancelling" @click="cancelLatestJob">
-        {{ cancelling ? '正在取消…' : '取消任务' }}
+        :disabled="busy || loadingJob || submitting || Boolean(jobAction)" @click="updateLatestJob('cancel')">
+        {{ jobAction === 'cancel' ? '正在取消…' : '取消任务' }}
+      </button>
+      <button v-if="!archived && latestJob?.canRecheck" type="button" class="button secondary"
+        :disabled="busy || loadingJob || submitting || Boolean(jobAction)" @click="updateLatestJob('recheck')">
+        {{ jobAction === 'recheck' ? '正在恢复查询…' : '重新取回视频' }}
       </button>
       <button v-if="!archived && (latestJob?.state === 'failed' || latestJob?.state === 'cancelled')"
-        type="button" class="button secondary" :disabled="busy || checking || submitting || cancelling" @click="checkRetryPlan">
+        type="button" class="button secondary" :disabled="busy || checking || submitting || Boolean(jobAction)" @click="checkRetryPlan">
         重新检查生成条件
       </button>
-      <button type="button" class="button secondary" :disabled="loadingJob || submitting || cancelling" @click="loadLatestJob">
+      <button type="button" class="button secondary" :disabled="loadingJob || submitting || Boolean(jobAction)" @click="loadLatestJob">
         {{ loadingJob ? '正在读取…' : `刷新${outputLabel}任务` }}
       </button>
     </div>

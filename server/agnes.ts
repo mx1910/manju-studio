@@ -16,7 +16,10 @@ export const agnesVideoFlashModelId = 'agnes-video-2.5-flash'
 export const agnesVideoPollWindowMs = 30 * 60_000
 
 const apiOrigin = 'https://apihub.agnes-ai.com'
-const videoOutputOrigin = 'https://platform-outputs.agnes-ai.space'
+const videoOutputOrigins = new Set([
+  'https://platform-outputs.agnes-ai.space',
+  'https://cos-platform-outputs.agnes-ai.cn',
+])
 const agnesBaseUrl = `${apiOrigin}/v1`
 
 export interface MediaModelConfig {
@@ -170,9 +173,10 @@ export async function mediaProviderJson(config: MediaModelConfig, target: string
 
 export async function downloadAgnesOutput(value: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
   const url = URL.parse(value)
-  if (!url || url.protocol !== 'https:' || !(isOfficialAgnesOrigin(url.origin) || url.origin === videoOutputOrigin)
+  if (!url || url.protocol !== 'https:' || !(isOfficialAgnesOrigin(url.origin) || videoOutputOrigins.has(url.origin))
     || url.username || url.password || url.hash) {
-    throw new AgnesOutputError('Unrecognized Agnes output address.')
+    const origin = url && url.protocol === 'https:' ? url.origin : 'invalid URL'
+    throw new AgnesOutputError(`Unrecognized Agnes output origin: ${origin}`)
   }
   const response = await fetch(url, { signal, redirect: 'error', headers: { Accept: 'video/mp4' } })
   return readResponse(response, maxBytes)

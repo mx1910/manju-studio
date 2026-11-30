@@ -24,22 +24,23 @@ const jobs = shallowRef<GenerationJob[]>([])
 const kind = shallowRef<GenerationJob['kind'] | ''>('')
 const state = shallowRef<GenerationJob['state'] | ''>('')
 const loading = shallowRef(false)
-const cancelling = shallowRef('')
+const updatingJobId = shallowRef('')
 const hasMore = shallowRef(false)
 const nextJobId = shallowRef<string>()
 const usageRefresh = shallowRef(0)
 const listError = shallowRef('')
-const cancelError = shallowRef('')
+const actionError = shallowRef('')
+const actionNotice = shallowRef('')
 const displayName = shallowRef(props.user.displayName)
 let listRequest: AbortController | undefined
-let cancelRequest: AbortController | undefined
+let actionRequest: AbortController | undefined
 let statusRequest: AbortController | undefined
 let statusTimer: number | undefined
 let statusTrackingStartedAt = 0
 
 const endpoint = computed(() => `/projects/${encodeURIComponent(props.project.id)}/generation/jobs`)
 const shotTitles = computed(() => new Map(props.project.shots.map(shot => [shot.id, shot.title])))
-const filterBusy = computed(() => props.busy || Boolean(cancelling.value))
+const filterBusy = computed(() => props.busy || Boolean(updatingJobId.value))
 const cleanName = computed(() => displayName.value.trim())
 const canUpdateProfile = computed(() => !props.busy && cleanName.value.length > 0 && cleanName.value.length <= 50
   && cleanName.value !== props.user.displayName)
@@ -63,7 +64,7 @@ function stopStatusChecks() {
 function scheduleStatusCheck() {
   clearTimeout(statusTimer)
   const elapsed = Date.now() - statusTrackingStartedAt
-  if (!loading.value && !cancelling.value && statusTrackingStartedAt && elapsed < jobTrackingMs && jobs.value.some(activeJob)) {
+  if (!loading.value && !updatingJobId.value && statusTrackingStartedAt && elapsed < jobTrackingMs && jobs.value.some(activeJob)) {
     statusTimer = window.setTimeout(refreshStatuses, elapsed < 120_000 ? 3_500 : 10_000)
   }
 }
@@ -139,7 +140,8 @@ async function loadJobs(before?: string) {
 
 function refreshJobs() {
   if (filterBusy.value || loading.value) return
-  cancelError.value = ''
+  actionError.value = ''
+  actionNotice.value = ''
   usageRefresh.value += 1
   void loadJobs()
 }
@@ -149,35 +151,44 @@ function loadMore() {
   if (!filterBusy.value && !loading.value && hasMore.value && cursor) void loadJobs(cursor)
 }
 
-async function cancelJob(job: GenerationJob) {
-  if (filterBusy.value || loading.value || !job.canCancel || job.projectId !== props.project.id) return
+async function updateJob(job: GenerationJob, action: 'cancel' | 'recheck') {
+  const recheck = action === 'recheck'
+  if (filterBusy.value || loading.value || !(recheck ? job.canRecheck : job.canCancel) || job.projectId !== props.project.id) return
   stopStatusChecks()
   const request = new AbortController()
-  cancelRequest = request
-  cancelling.value = job.id
-  cancelError.value = ''
+  actionRequest = request
+  updatingJobId.value = job.id
+  actionError.value = ''
+  actionNotice.value = ''
   try {
-    const updated = await api<GenerationJob>(`${endpoint.value}/${encodeURIComponent(job.id)}/cancel`, {
+    const updated = await api<GenerationJob>(`${endpoint.value}/${encodeURIComponent(job.id)}/${action}`, {
       ...json('POST', {}), signal: AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]),
     })
-    if (cancelRequest !== request || request.signal.aborted || props.project.id !== job.projectId) return
-    if (updated.id !== job.id || updated.projectId !== job.projectId || updated.state !== 'cancelled') {
-      throw new ApiError(409, '返回的取消记录与所选任务不一致。')
+    if (actionRequest !== request || request.signal.aborted || props.project.id !== job.projectId) return
+    if (updated.id !== job.id || updated.projectId !== job.projectId || updated.kind !== job.kind
+      || updated.shotId !== job.shotId || updated.state !== (recheck ? 'running' : 'cancelled')) {
+      throw new ApiError(409, '返回的记录与所选任务不一致。')
     }
     jobs.value = jobs.value.flatMap(item => item.id !== job.id ? [item]
       : !state.value || state.value === updated.state ? [updated] : [])
+    if (recheck) {
+      statusTrackingStartedAt = Date.now()
+      actionNotice.value = state.value && state.value !== updated.state
+        ? '已恢复查询。选择「生成中」查看进度。' : '已恢复查询供应商的视频结果。'
+    }
     usageRefresh.value += 1
   } catch (cause) {
-    if (cancelRequest !== request || request.signal.aborted) return
-    cancelError.value = cause instanceof ApiError ? cause.message : '未收到取消回执，请刷新确认任务状态。'
+    if (actionRequest !== request || request.signal.aborted) return
+    actionError.value = cause instanceof ApiError ? cause.message
+      : recheck ? '暂时无法确认取回请求，请刷新确认任务状态。' : '未收到取消回执，请刷新确认任务状态。'
     if (cause instanceof ApiError && cause.status === 409) {
       usageRefresh.value += 1
       await loadJobs()
     }
   } finally {
-    if (cancelRequest === request) {
-      cancelRequest = undefined
-      cancelling.value = ''
+    if (actionRequest === request) {
+      actionRequest = undefined
+      updatingJobId.value = ''
       scheduleStatusCheck()
     }
   }
@@ -189,10 +200,11 @@ function saveProfile() {
 
 watch([() => props.user.id, () => props.user.displayName], () => { displayName.value = props.user.displayName })
 watch([() => props.project.id, () => props.user.id, kind, state], () => {
-  cancelRequest?.abort()
-  cancelRequest = undefined
-  cancelling.value = ''
-  cancelError.value = ''
+  actionRequest?.abort()
+  actionRequest = undefined
+  updatingJobId.value = ''
+  actionError.value = ''
+  actionNotice.value = ''
   jobs.value = []
   hasMore.value = false
   nextJobId.value = undefined
@@ -202,14 +214,14 @@ onBeforeUnmount(() => {
   stopStatusChecks()
   listRequest?.abort()
   listRequest = undefined
-  cancelRequest?.abort()
-  cancelRequest = undefined
+  actionRequest?.abort()
+  actionRequest = undefined
 })
 </script>
 
 <template>
   <div class="task-center">
-    <section class="task-panel" aria-label="生成任务" :aria-busy="loading || Boolean(cancelling)">
+    <section class="task-panel" aria-label="生成任务" :aria-busy="loading || Boolean(updatingJobId)">
       <h2>生成任务</h2>
       <div class="task-filters">
         <label>类型
@@ -227,7 +239,8 @@ onBeforeUnmount(() => {
         <button class="button secondary" type="button" :disabled="filterBusy || loading" @click="refreshJobs">刷新任务</button>
       </div>
       <p v-if="listError" class="feedback error" role="alert">{{ listError }}</p>
-      <p v-if="cancelError" class="feedback error" role="alert">{{ cancelError }}</p>
+      <p v-if="actionError" class="feedback error" role="alert">{{ actionError }}</p>
+      <p v-if="actionNotice" class="muted" role="status">{{ actionNotice }}</p>
       <p v-if="loading && !jobs.length" class="muted" role="status">正在读取生成任务…</p>
       <p v-else-if="!jobs.length && !listError" class="muted">当前筛选下没有生成任务。</p>
       <div v-if="jobs.length" class="task-table">
@@ -250,7 +263,9 @@ onBeforeUnmount(() => {
                   <button v-if="shotTitles.has(job.shotId)" class="button secondary" type="button"
                     :disabled="filterBusy" @click="emit('openShot', job.shotId)">打开镜头</button>
                   <button v-if="job.canCancel" class="button secondary" type="button" :disabled="filterBusy || loading"
-                    @click="cancelJob(job)">{{ cancelling === job.id ? '正在取消…' : '取消任务' }}</button>
+                    @click="updateJob(job, 'cancel')">{{ updatingJobId === job.id ? '正在取消…' : '取消任务' }}</button>
+                  <button v-if="job.canRecheck" class="button secondary" type="button" :disabled="filterBusy || loading"
+                    @click="updateJob(job, 'recheck')">{{ updatingJobId === job.id ? '正在恢复查询…' : '重新取回视频' }}</button>
                 </div>
               </td>
             </tr>

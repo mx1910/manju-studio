@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { ProjectMedia, Shot } from '../shared/domain.ts'
-import { agnesImageCatalog, downloadCompatibleImage, imageModelConfig, mediaProviderJson } from './agnes.ts'
+import { agnesImageCatalog, AgnesOutputError, downloadCompatibleImage, imageModelConfig, mediaProviderJson } from './agnes.ts'
 import type { MediaModelConfig } from './agnes.ts'
 import type { ImageProvider } from './image-provider.ts'
 import { MAX_MEDIA_SIZE, prepareImage } from './media.ts'
@@ -27,8 +27,8 @@ export const configuredImageModel: ImageProvider['models'][number] = {
 
 const maxBase64Bytes = 4 * Math.ceil(MAX_MEDIA_SIZE / 3)
 const imageResponse = z.object({ data: z.tuple([z.object({
-  b64_json: z.string().min(1).max(maxBase64Bytes).nullish(),
-  url: z.string().min(1).max(8192).nullish(),
+  b64_json: z.string().max(maxBase64Bytes).nullish(),
+  url: z.string().max(8192).nullish(),
 })]) })
 const assetLabels = { character: '角色', look: '造型', location: '场景', prop: '道具', style: '画风' }
 const viewLabels = { front: '正面', side: '侧面', 'three-quarter': '四分之三侧面', back: '背面', overview: '全景', detail: '细节', other: '其他视角' }
@@ -137,7 +137,10 @@ async function requestAgnesImage(
     method: 'POST', body: JSON.stringify(payload), signal,
   }, maxBase64Bytes + 65_536)
   const parsed = imageResponse.safeParse(raw)
-  if (!parsed.success) throw new Error('Image model did not return a valid response.')
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    throw new AgnesOutputError(`Unexpected image response format at ${issue.path.join('.') || 'root'} (${issue.code}).`)
+  }
 
   const { b64_json: encoded, url } = parsed.data.data[0]
   let bytes: Buffer
@@ -145,12 +148,12 @@ async function requestAgnesImage(
     bytes = Buffer.from(encoded, 'base64')
     const canonical = bytes.toString('base64')
     if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) {
-      throw new Error('Image result uses invalid Base64.')
+      throw new AgnesOutputError('Image data used unexpected Base64 encoding.')
     }
   } else if (!native && url) {
     bytes = await downloadCompatibleImage(config.baseUrl, url, MAX_MEDIA_SIZE, signal)
   } else {
-    throw new Error('Image model response does not contain image bytes.')
+    throw new AgnesOutputError(url ? 'Agnes returned an image URL instead of Base64.' : 'Image response had no media.')
   }
   const prepared = prepareImage('model-image', bytes)
   return { mime: prepared.metadata.mime, bytes }

@@ -294,6 +294,7 @@ export interface GenerationJob {
   actualUnits: number | null
   createdAt: string
   canCancel: boolean
+  canRecheck?: boolean
   failureCode?: GenerationFailureCode
   imageResult?: { mediaId: string; localPlaceholder?: true }
   videoResult?: { mediaId: string; localPlaceholder?: true }
