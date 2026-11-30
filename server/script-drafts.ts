@@ -50,78 +50,81 @@ type DraftArtifact =
   | { kind: 'script_proposal'; payload: Proposal }
   | { kind: 'review_report'; payload: object; proposal: Proposal }
 
-async function prepareDraft(projectId: string, accountId: string, mode: DraftMode, input?: DraftRequest): Promise<DraftRun> {
+async function prepareDraft(client: PoolClient, projectId: string, accountId: string, mode: DraftMode, input?: DraftRequest): Promise<DraftRun> {
   const workflowKey = `script.${mode}`
-  return transaction(async (client) => {
-    const { rowCount } = await client.query(
-      'SELECT 1 FROM public.projects WHERE id = $1 AND owner_id = $2 FOR UPDATE', [projectId, accountId],
+  const { rows: [project] } = await client.query<{ archived_at: Date | null }>(
+    'SELECT archived_at FROM public.projects WHERE id = $1 AND owner_id = $2 FOR UPDATE', [projectId, accountId],
+  )
+  if (!project) throw new HttpError(404, '找不到这个项目。')
+  if (project.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
+
+  const { rows: [source] } = await client.query<{ id: string; mode: string; original_text: string }>(`
+    SELECT id, mode, original_text FROM manju_domain.scripts
+    WHERE project_id = $1 AND episode_id = $1 ORDER BY created_at, id LIMIT 1
+  `, [projectId])
+  if (source && (source.mode !== mode || (input && source.original_text !== input.text))) {
+    throw new HttpError(409, '此项目已有原稿。请继续处理已保存的版本。')
+  }
+  if (!source && !input) throw new HttpError(409, '请先保存原始输入。')
+  if (!source) ensureShortFilmBriefConfirmed(await readShortFilmBrief(client, projectId))
+
+  const scriptId = source?.id ?? randomUUID()
+  const scope = { projectId, accountId, scriptId, versionId: null, workflowKey, workflowVersion, mode }
+  const { rows: [existing] } = await client.query<{ id: string; duration_seconds: number | null }>(`
+    SELECT run.id, settings.duration_seconds FROM manju_domain.agent_runs run
+    LEFT JOIN manju_domain.script_outline_settings settings
+      ON (settings.project_id, settings.run_id) = (run.project_id, run.id)
+    WHERE run.project_id = $1 AND run.episode_id = $1 AND run.script_id = $2
+      AND run.workflow_key = $3 AND run.workflow_version = $4
+  `, [projectId, scriptId, workflowKey, workflowVersion])
+  if (existing) {
+    if (mode === 'outline' && existing.duration_seconds === null) {
+      throw new HttpError(409, '该扩写任务缺少已保存的目标时长。')
+    }
+    const durationSeconds = existing.duration_seconds ?? defaultDurationSeconds
+    if (input?.durationSeconds !== undefined && input.durationSeconds !== durationSeconds) {
+      throw new HttpError(409, '当前任务已保存目标时长。请按原设置继续生成。')
+    }
+    return { ...scope, runId: existing.id, durationSeconds }
+  }
+  if (source || !input) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
+
+  await client.query(`
+    INSERT INTO manju_domain.scripts (project_id, episode_id, id, mode, original_text) VALUES ($1, $1, $2, $3, $4)
+  `, [projectId, scriptId, mode, input.text])
+  await client.query(`
+    UPDATE public.projects SET revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1
+  `, [projectId])
+  const runId = randomUUID()
+  const planner = randomUUID()
+  const writer = randomUUID()
+  const reviewer = randomUUID()
+  const durationSeconds = input.durationSeconds ?? defaultDurationSeconds
+  await client.query(`
+    INSERT INTO manju_domain.agent_runs
+      (project_id, id, episode_id, script_id, requested_by, workflow_version, idempotency_key, workflow_key)
+    VALUES ($1, $2, $1, $3, $4, $5, $2, $6)
+  `, [projectId, runId, scriptId, accountId, workflowVersion, workflowKey])
+  if (mode === 'outline') {
+    await client.query(
+      'INSERT INTO manju_domain.script_outline_settings (project_id, run_id, duration_seconds) VALUES ($1, $2, $3)',
+      [projectId, runId, durationSeconds],
     )
-    if (!rowCount) throw new HttpError(404, '找不到这个项目。')
+  }
+  await client.query(`
+    INSERT INTO manju_domain.agent_tasks (project_id, run_id, id, role, step_key, state)
+    VALUES ($1, $2, $3, 'planner', $6, 'ready'), ($1, $2, $4, 'writer', $7, 'pending'),
+           ($1, $2, $5, 'reviewer', $8, 'pending')
+  `, [projectId, runId, planner, writer, reviewer, `${workflowKey}.plan`, `${workflowKey}.draft`, `${workflowKey}.review`])
+  await client.query(`
+    INSERT INTO manju_domain.agent_task_dependencies (project_id, run_id, task_id, upstream_task_id, requires_approval)
+    VALUES ($1, $2, $4, $3, false), ($1, $2, $5, $3, false), ($1, $2, $5, $4, false)
+  `, [projectId, runId, planner, writer, reviewer])
+  return { ...scope, runId, durationSeconds }
+}
 
-    const { rows: [source] } = await client.query<{ id: string; mode: string; original_text: string }>(`
-      SELECT id, mode, original_text FROM manju_domain.scripts
-      WHERE project_id = $1 AND episode_id = $1 ORDER BY created_at, id LIMIT 1
-    `, [projectId])
-    if (source && (source.mode !== mode || (input && source.original_text !== input.text))) {
-      throw new HttpError(409, '此项目已有原稿。请继续处理已保存的版本。')
-    }
-    if (!source && !input) throw new HttpError(409, '请先保存原始输入。')
-    if (!source) ensureShortFilmBriefConfirmed(await readShortFilmBrief(client, projectId))
-
-    const scriptId = source?.id ?? randomUUID()
-    const scope = { projectId, accountId, scriptId, versionId: null, workflowKey, workflowVersion, mode }
-    const { rows: [existing] } = await client.query<{ id: string; duration_seconds: number | null }>(`
-      SELECT run.id, settings.duration_seconds FROM manju_domain.agent_runs run
-      LEFT JOIN manju_domain.script_outline_settings settings
-        ON (settings.project_id, settings.run_id) = (run.project_id, run.id)
-      WHERE run.project_id = $1 AND run.episode_id = $1 AND run.script_id = $2
-        AND run.workflow_key = $3 AND run.workflow_version = $4
-    `, [projectId, scriptId, workflowKey, workflowVersion])
-    if (existing) {
-      if (mode === 'outline' && existing.duration_seconds === null) {
-        throw new HttpError(409, '该扩写任务缺少已保存的目标时长。')
-      }
-      const durationSeconds = existing.duration_seconds ?? defaultDurationSeconds
-      if (input?.durationSeconds !== undefined && input.durationSeconds !== durationSeconds) {
-        throw new HttpError(409, '当前任务已保存目标时长。请按原设置继续生成。')
-      }
-      return { ...scope, runId: existing.id, durationSeconds }
-    }
-    if (source || !input) throw new HttpError(409, '此项目已有原稿。请从现有剧本创建新版本。')
-
-    await client.query(`
-      INSERT INTO manju_domain.scripts (project_id, episode_id, id, mode, original_text) VALUES ($1, $1, $2, $3, $4)
-    `, [projectId, scriptId, mode, input.text])
-    await client.query(`
-      UPDATE public.projects SET revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1
-    `, [projectId])
-    const runId = randomUUID()
-    const planner = randomUUID()
-    const writer = randomUUID()
-    const reviewer = randomUUID()
-    const durationSeconds = input.durationSeconds ?? defaultDurationSeconds
-    await client.query(`
-      INSERT INTO manju_domain.agent_runs
-        (project_id, id, episode_id, script_id, requested_by, workflow_version, idempotency_key, workflow_key)
-      VALUES ($1, $2, $1, $3, $4, $5, $2, $6)
-    `, [projectId, runId, scriptId, accountId, workflowVersion, workflowKey])
-    if (mode === 'outline') {
-      await client.query(
-        'INSERT INTO manju_domain.script_outline_settings (project_id, run_id, duration_seconds) VALUES ($1, $2, $3)',
-        [projectId, runId, durationSeconds],
-      )
-    }
-    await client.query(`
-      INSERT INTO manju_domain.agent_tasks (project_id, run_id, id, role, step_key, state)
-      VALUES ($1, $2, $3, 'planner', $6, 'ready'), ($1, $2, $4, 'writer', $7, 'pending'),
-             ($1, $2, $5, 'reviewer', $8, 'pending')
-    `, [projectId, runId, planner, writer, reviewer, `${workflowKey}.plan`, `${workflowKey}.draft`, `${workflowKey}.review`])
-    await client.query(`
-      INSERT INTO manju_domain.agent_task_dependencies (project_id, run_id, task_id, upstream_task_id, requires_approval)
-      VALUES ($1, $2, $4, $3, false), ($1, $2, $5, $3, false), ($1, $2, $5, $4, false)
-    `, [projectId, runId, planner, writer, reviewer])
-    return { ...scope, runId, durationSeconds }
-  })
+export async function prepareIdeaStarter(client: PoolClient, projectId: string, accountId: string, text: string) {
+  await prepareDraft(client, projectId, accountId, 'idea', { text })
 }
 
 async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftArtifact> {
@@ -183,7 +186,7 @@ async function publishDraft(client: PoolClient, run: DraftRun, proposal: Proposa
 }
 
 export async function generateScriptDraft(projectId: string, accountId: string, mode: DraftMode, input?: DraftRequest) {
-  const run = await prepareDraft(projectId, accountId, mode, input)
+  const run = await transaction(client => prepareDraft(client, projectId, accountId, mode, input))
   for (let index = 0; index < 3; index++) {
     const claim = await claimWorkflowStep(run)
     if (!claim) break

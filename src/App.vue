@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Clapperboard, Film, Layers3, LayoutDashboard, ListChecks, NotebookPen } from '@lucide/vue'
+import { ArrowLeft, Clapperboard, Film, Layers3, LayoutDashboard, ListChecks, NotebookPen, Sparkles, WandSparkles } from '@lucide/vue'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import AuthPage from './components/AuthPage.vue'
 import AccountMenu from './components/AccountMenu.vue'
@@ -8,6 +8,8 @@ import WorkspaceRail from './components/WorkspaceRail.vue'
 import WorkspaceSections from './components/WorkspaceSections.vue'
 import PrevisualizationBox from './components/PrevisualizationBox.vue'
 import ShortFilmStudio from './components/ShortFilmStudio.vue'
+import AgentStudio from './components/AgentStudio.vue'
+import MediaGenerationStudio from './components/MediaGenerationStudio.vue'
 import ProjectOverview from './components/ProjectOverview.vue'
 import ScriptStudio from './components/ScriptStudio.vue'
 import AssetStudio from './components/AssetStudio.vue'
@@ -23,23 +25,33 @@ import type {
 } from '../shared/domain'
 
 const { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-  openProject, refreshProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate } = useWorkspace()
+  openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, mutate, navigate } = useWorkspace()
 const sections = [
   { id: 'short-film', label: '剧情短片', description: '从创作需求开始，按步骤完成一集短片。', icon: Clapperboard },
+  { id: 'agent', label: 'Agent', description: '查看本地策划、编剧和审阅流程生成的剧本草稿。', icon: Sparkles },
+  { id: 'media-generation', label: '生成工作区', description: '选择模型，确认生成用量，再查看和下载结果。', icon: WandSparkles },
   { id: 'overview', label: '项目概览', description: '查看当前作品的剧本、资产和镜头制作情况。', icon: LayoutDashboard },
   { id: 'script', label: '智能编剧', description: '整理创意和剧本，确认用于制作的版本。', icon: NotebookPen },
   { id: 'assets', label: '资产工作室', description: '维护角色、外观、场景、道具和画风。', icon: Layers3 },
   { id: 'director', label: '导演工作室', description: '编辑镜头、绑定资产版本并保存镜头生产清单。', icon: Film },
   { id: 'tasks', label: '任务与账户', description: '查看项目的生成任务、额度和账户信息。', icon: ListChecks },
 ] as const
-const projectSections = computed(() => sections.filter(section => section.id !== 'short-film' || project.value?.shortFilm))
+const projectSections = computed(() => sections.filter(section => {
+  const mode = project.value?.mode
+  if (section.id === 'short-film') return Boolean(project.value?.shortFilm)
+  if (section.id === 'agent') return mode === 'agent'
+  if (section.id === 'media-generation') return mode === 'image' || mode === 'video'
+  return true
+}))
 const activeSection = computed(() => projectSections.value.find((section) => section.id === page.value))
+const pageHeading = computed(() => page.value === 'media-generation'
+  ? (project.value?.mode === 'video' ? '视频生成' : '图片生成') : activeSection.value?.label)
 const workspaceSections: readonly WorkspaceSection[] = ['skills', 'dramas', 'canvases', 'works', 'asset-library']
 const workspaceSection = computed(() => workspaceSections.find(section => section === page.value))
 const canvasUnsaved = shallowRef(false)
 const focusedShot = shallowRef<string>()
 const directorStart = shallowRef<'editor' | 'canvas'>('editor')
-const creativeStarter = shallowRef<CreativeStarter>()
+const showAdvancedEntry = shallowRef(false)
 
 onMounted(() => { void init() })
 watch(page, destination => {
@@ -48,7 +60,7 @@ watch(page, destination => {
     focusedShot.value = undefined
     directorStart.value = 'editor'
   }
-  if (destination !== 'home') creativeStarter.value = undefined
+  if (destination !== 'home') showAdvancedEntry.value = false
 })
 
 function confirmCanvasExit() {
@@ -60,9 +72,14 @@ function navigateTo(destination: StudioPage) {
   if (destination === page.value || confirmCanvasExit()) navigate(destination)
 }
 
-function startCreative(mode: CreativeStarter['mode'], seed?: string) {
+function startCreative(mode: CreativeStarter, seed?: string) {
   if (!confirmCanvasExit()) return
-  creativeStarter.value = { mode, seed }
+  if (mode === 'blank') {
+    showAdvancedEntry.value = true
+  } else {
+    const draft = homeDraft.value
+    homeDraft.value = { ...draft, mode: mode === 'idea' ? 'agent' : mode, text: seed ?? draft.text }
+  }
   navigate('home')
 }
 
@@ -160,8 +177,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
         <p v-if="notice" class="feedback success" role="status">{{ notice }}</p>
       </div>
-      <WorkspaceHome v-if="page === 'home'" :projects="projects" :busy="busy" :starter="creativeStarter"
-        @create="createProject" @open="openWorkspaceProject" @works="navigateTo('works')" />
+      <WorkspaceHome v-if="page === 'home'" v-model="homeDraft" :projects="projects" :busy="busy" :show-advanced="showAdvancedEntry"
+        @submit="createFromPrompt" @create="createProject" @open="openWorkspaceProject" @navigate="navigateTo" />
       <WorkspaceSections v-else-if="workspaceSection" :key="workspaceSection" :section="workspaceSection"
         :projects="projects" :archived-projects="archivedProjects" :busy="busy"
         @open="openWorkspaceProject" @start="startCreative" />
@@ -171,7 +188,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <header class="studio-header">
           <button class="breadcrumb" type="button" :disabled="busy" @click="navigateTo('works')"><ArrowLeft :size="15" aria-hidden="true" /> 作品</button>
           <span class="studio-project">{{ project.title }}</span>
-          <h1>{{ activeSection.label }}</h1>
+          <h1>{{ pageHeading }}</h1>
           <p>{{ activeSection.description }}</p>
         </header>
         <nav class="studio-nav" aria-label="项目内制作导航">
@@ -184,6 +201,9 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <ShortFilmStudio v-if="page === 'short-film' && project.shortFilm" :key="project.id" :project="project" :busy="busy"
           @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="createShots"
           @navigate="navigateTo" />
+        <AgentStudio v-if="page === 'agent'" :key="project.id" :project="project" :busy="busy" @resume="resumeAgent" @navigate="navigateTo" />
+        <MediaGenerationStudio v-if="page === 'media-generation'" :key="project.id" :project="project" :busy="busy"
+          @prepare="(shotId, kind) => compileManifest({ shotId, input: { kind } })" @create="navigateTo('home')" />
         <ProjectOverview v-if="page === 'overview'" :key="project.id" :project="project" :busy="busy"
           @navigate="navigateTo" @archive="setProjectArchive" />
         <ScriptStudio v-if="page === 'script'" :key="project.id" :project="project" :busy="busy" :text-provider="textProvider"

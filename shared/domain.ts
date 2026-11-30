@@ -15,8 +15,11 @@ export interface ProjectSummary {
   createdAt: string
   updatedAt: string
   archivedAt?: string
-  mode?: 'short-film'
+  mode?: 'short-film' | ProjectStarterMode
 }
+
+export type ProjectStarterMode = 'agent' | 'image' | 'video'
+export const mediaStarterPromptLimit = 4000
 
 export interface ShortFilmSeed {
   sourceMode: 'idea' | 'import'
@@ -455,6 +458,7 @@ export interface DirectorCanvasBoard {
 
 export interface Project extends ProjectSummary {
   shortFilm?: ShortFilmBrief
+  starterShotId?: string
   source: SourceScript | null
   versions: ScriptVersion[]
   approvedScriptId: string | null

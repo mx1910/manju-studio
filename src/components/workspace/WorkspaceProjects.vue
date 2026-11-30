@@ -26,6 +26,7 @@ const normalize = (value: string) => value.trim().normalize('NFKC').toLocaleLowe
 const query = computed(() => normalize(search.value))
 const visibleProjects = computed(() => query.value ? list.value.filter(({ title }) => normalize(title).includes(query.value)) : list.value)
 const date = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' })
+const projectLabels = { agent: 'Agent', 'short-film': '剧情短片', image: '图片生成', video: '视频生成' }
 const dateLabel = (item: ProjectSummary) => item.archivedAt
   ? `${date.format(new Date(item.archivedAt))}归档`
   : `${date.format(new Date(item.updatedAt))}更新`
@@ -56,7 +57,7 @@ function open(item: ProjectSummary) {
           <span class="project-mark"><component :is="current.icon" :size="20" :stroke-width="1.6" aria-hidden="true" /></span>
           <span class="project-info">
             <strong>{{ item.title }}</strong>
-            <small>{{ item.mode === 'short-film' && section !== 'dramas' ? '剧情短片 · ' : '' }}{{ dateLabel(item) }}</small>
+            <small>{{ item.mode && section !== 'dramas' ? `${projectLabels[item.mode]} · ` : '' }}{{ dateLabel(item) }}</small>
           </span>
           <span class="row-action">{{ current.action }}</span>
           <ArrowRight class="project-arrow" :size="16" aria-hidden="true" />

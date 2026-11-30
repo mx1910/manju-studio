@@ -3,10 +3,10 @@ import { raw, Router } from 'express'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type {
-  Asset, AssetProfile, AssetType, AssetVersion, Project, ScriptMode, ScriptVersion,
+  Asset, AssetProfile, AssetType, AssetVersion, Project, ProjectStarterMode, ScriptMode, ScriptVersion,
   Shot, ShotAssetBinding, ShotManifest, SourceScript, User,
 } from '../shared/domain.ts'
-import { assetReferenceViewKinds, outlineDuration, scriptDraftInputLimit } from '../shared/domain.ts'
+import { assetReferenceViewKinds, mediaStarterPromptLimit, outlineDuration, scriptDraftInputLimit } from '../shared/domain.ts'
 import { assetImageJobsRouter } from './asset-image-jobs.ts'
 import { generateAssetRequirements } from './asset-requirements.ts'
 import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
@@ -20,6 +20,8 @@ import { HttpError } from './http.ts'
 import { findImage, MAX_ASSET_REFERENCES, MAX_MEDIA_SIZE, prepareImage, referenceImages, saveImage } from './media.ts'
 import { projectSummary, provisionProject } from './model/project-store.ts'
 import { readProjectExportActivity } from './project-export.ts'
+import { reserveProjectStarter, seedProjectStarter } from './project-starters.ts'
+import type { ProjectStarter } from './project-starters.ts'
 import type { ProjectRow } from './model/project-store.ts'
 import { readProjectState } from './model/read-project.ts'
 import type { ProjectState } from './model/read-project.ts'
@@ -78,6 +80,12 @@ const upgradeReferencesInput = z.strictObject({
     .refine((items) => new Set(items.map(({ shotId }) => shotId)).size === items.length),
 })
 const shotTitle = requiredText(120).transform((value) => value.trim())
+const projectCreateInput = z.object({
+  title: shotTitle,
+  shortFilm: shortFilmSeed.optional(),
+  agentStarter: z.strictObject({ prompt: requiredText(scriptDraftInputLimit), requestId: uuid }).optional(),
+  mediaStarter: z.strictObject({ kind: z.enum(['image', 'video']), prompt: requiredText(mediaStarterPromptLimit), requestId: uuid }).optional(),
+}).refine(({ shortFilm, agentStarter, mediaStarter }) => [shortFilm, agentStarter, mediaStarter].filter(Boolean).length <= 1)
 const maxShotBindings = 30
 const shotIds = z.array(uuid).min(1).max(4000).refine((ids) => new Set(ids).size === ids.length)
 const shotInput = z.object({
@@ -95,12 +103,16 @@ const assetInput = assetVersionInput.extend({
   characterId: uuid.optional(),
 })
 
-function projectView(row: ProjectRow, state: ProjectState): Project {
-  return { ...projectSummary({ ...row, is_short_film: Boolean(state.shortFilm) }), ...state }
-}
-
-async function project(client: PoolClient, row: ProjectRow): Promise<Project> {
-  return projectView(row, await readProjectState(client, row.id))
+async function project(client: PoolClient, row: ProjectRow, state?: ProjectState): Promise<Project> {
+  const record = state ?? await readProjectState(client, row.id)
+  const { rows: [starter] } = await client.query<{ mode: ProjectStarterMode; shot_id: string | null }>(
+    'SELECT mode, shot_id FROM manju_domain.project_starters WHERE project_id = $1', [row.id],
+  )
+  return {
+    ...projectSummary({ ...row, is_short_film: Boolean(record.shortFilm), starter_mode: starter?.mode }),
+    ...record,
+    ...(starter?.shot_id ? { starterShotId: starter.shot_id } : {}),
+  }
 }
 
 function ownedRow(row: ProjectRow | undefined): ProjectRow {
@@ -135,7 +147,7 @@ async function changeProject(
     if (existing.archived_at) throw new HttpError(409, '请先恢复已归档的项目。')
     const previous = await readProjectState(client, existing.id)
     const record = structuredClone(previous)
-    if (!(await change(record, client))) return projectView(existing, previous)
+    if (!(await change(record, client))) return project(client, existing, previous)
     await writeProjectState(client, existing.id, userId, previous, record, false)
     const updated = await client.query<ProjectRow>(
       `UPDATE public.projects SET revision = revision + 1, updated_at = clock_timestamp()
@@ -315,7 +327,9 @@ projectRouter.get('/', async (req, res) => {
   const { rows } = await pool.query<ProjectRow>(
     `SELECT ${columns}, EXISTS (
       SELECT 1 FROM manju_domain.short_film_briefs WHERE project_id = public.projects.id
-    ) AS is_short_film
+    ) AS is_short_film, (
+      SELECT mode FROM manju_domain.project_starters WHERE project_id = public.projects.id
+    ) AS starter_mode
     FROM public.projects WHERE owner_id = $1 AND (archived_at IS NOT NULL) = $2 ORDER BY updated_at DESC, id DESC`,
     [user.id, archived === 'true'],
   )
@@ -324,18 +338,32 @@ projectRouter.get('/', async (req, res) => {
 
 projectRouter.post('/', async (req, res) => {
   const user = res.locals.user as User
-  const { title, shortFilm } = z.object({ title: shotTitle, shortFilm: shortFilmSeed.optional() }).parse(req.body)
-  const created = await transaction(async (client) => {
+  const { title, shortFilm, agentStarter, mediaStarter } = projectCreateInput.parse(req.body)
+  const starter: ProjectStarter | undefined = agentStarter ? { ...agentStarter, mode: 'agent' }
+    : mediaStarter ? { prompt: mediaStarter.prompt, requestId: mediaStarter.requestId, mode: mediaStarter.kind } : undefined
+  const { status, record } = await transaction(async (client) => {
+    const reservation = starter ? await reserveProjectStarter(client, user.id, starter) : undefined
+    if (reservation?.reused) {
+      const { rows: [row] } = await client.query<ProjectRow>(
+        `SELECT ${columns} FROM public.projects WHERE id = $1 AND owner_id = $2 FOR SHARE`, [reservation.projectId, user.id],
+      )
+      return { status: 200, record: await project(client, ownedRow(row)) }
+    }
     const { rows: [row] } = await client.query<ProjectRow>(
       `INSERT INTO public.projects (id, owner_id, title) VALUES ($1, $2, $3) RETURNING ${columns}`,
-      [randomUUID(), user.id, title],
+      [reservation?.projectId ?? randomUUID(), user.id, title],
     )
     await provisionProject(client, row.id, user.id, row.title, row.created_at)
     if (shortFilm) await saveShortFilmSeed(client, row.id, shortFilm)
     await recordProjectEvent(client, row.id, user.id, { action: 'project.created', subjectId: row.id, facts: {} })
-    return project(client, row)
+    if (starter && reservation) {
+      await seedProjectStarter(client, row.id, user.id, starter, reservation.shotId)
+      const { rows: [updated] } = await client.query<ProjectRow>(`SELECT ${columns} FROM public.projects WHERE id = $1`, [row.id])
+      return { status: 201, record: await project(client, ownedRow(updated)) }
+    }
+    return { status: 201, record: await project(client, row) }
   })
-  res.status(201).json(created)
+  res.status(status).json(record)
 })
 
 projectRouter.get('/:id', async (req, res) => {

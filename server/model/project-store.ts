@@ -1,5 +1,5 @@
 import type { PoolClient, QueryResult } from 'pg'
-import type { ProjectSummary } from '../../shared/domain.ts'
+import type { ProjectStarterMode, ProjectSummary } from '../../shared/domain.ts'
 import type { ProjectState } from './read-project.ts'
 import { writeProjectState } from './write-project.ts'
 
@@ -11,9 +11,11 @@ export interface ProjectRow {
   updated_at: Date
   archived_at?: Date | null
   is_short_film?: boolean
+  starter_mode?: ProjectStarterMode | null
 }
 
 export function projectSummary(row: ProjectRow): ProjectSummary {
+  const mode = row.is_short_film ? 'short-film' : row.starter_mode
   return {
     id: row.id,
     title: row.title,
@@ -21,7 +23,7 @@ export function projectSummary(row: ProjectRow): ProjectSummary {
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     ...(row.archived_at ? { archivedAt: row.archived_at.toISOString() } : {}),
-    ...(row.is_short_film ? { mode: 'short-film' as const } : {}),
+    ...(mode ? { mode } : {}),
   }
 }
 

@@ -5,15 +5,14 @@ import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
 
 export type WorkspaceSection = 'skills' | 'dramas' | 'canvases' | 'works' | 'asset-library'
 export type WorkspacePage = 'home' | WorkspaceSection | 'previsualization'
-export type ProjectPage = 'short-film' | 'overview' | 'script' | 'assets' | 'director' | 'tasks'
+export type ProjectPage = 'short-film' | 'agent' | 'media-generation' | 'overview' | 'script' | 'assets' | 'director' | 'tasks'
 export type StudioPage = WorkspacePage | ProjectPage | 'model-settings'
-export type CreativeStarter = { mode: 'idea' | 'short-film' | 'blank'; seed?: string }
+export type HomePromptDraft = { mode: 'short-film' | 'agent' | 'image' | 'video'; text: string; filmSource: ShortFilmSeed['sourceMode'] }
+export type CreativeStarter = 'idea' | 'short-film' | 'blank'
 export type TextProvider = 'deepseek' | 'local-template'
 export type Credentials = { email: string; password: string; displayName?: string }
 export type ProjectExample = 'script' | 'idea'
 export type ProjectStart = ProjectExample
-  | ({ mode: 'short-film' } & ShortFilmSeed)
-  | { mode: 'idea'; text: string }
   | { mode: 'outline'; text: string; durationSeconds: number }
   | { mode: 'import'; text: string }
   | { mode: 'import'; file: File }
@@ -30,6 +29,8 @@ export function useWorkspace() {
   const busy = shallowRef(false)
   const error = shallowRef('')
   const notice = shallowRef('')
+  const homeDraft = shallowRef<HomePromptDraft>({ mode: 'agent', text: '', filmSource: 'idea' })
+  let pendingStarter: { mode: HomePromptDraft['mode']; prompt: string; requestId: string } | undefined
 
   function reset() {
     user.value = null
@@ -39,6 +40,8 @@ export function useWorkspace() {
     page.value = 'home'
     textProvider.value = 'local-template'
     desktopModelSettings.value = false
+    homeDraft.value = { mode: 'agent', text: '', filmSource: 'idea' }
+    pendingStarter = undefined
   }
 
   async function run(action: () => Promise<void>, signIn = false) {
@@ -112,9 +115,17 @@ export function useWorkspace() {
   }
 
   const openProject = (id: string, destination?: ProjectPage) => run(async () => {
-    project.value = await api<Project>(`/projects/${id}`)
-    page.value = project.value.archivedAt ? 'overview' : (destination ?? (project.value.shortFilm ? 'short-film' : 'overview'))
+    const opened = await api<Project>(`/projects/${id}`)
+    project.value = opened
+    page.value = opened.archivedAt ? 'overview' : (destination ?? projectLanding(opened))
   })
+
+  function projectLanding(current: Project): ProjectPage {
+    if (current.shortFilm) return 'short-film'
+    if (current.mode === 'agent') return 'agent'
+    if (current.mode === 'image' || current.mode === 'video') return 'media-generation'
+    return 'overview'
+  }
 
   const refreshProject = () => run(async () => {
     const id = project.value?.id
@@ -122,15 +133,8 @@ export function useWorkspace() {
   })
 
   const createProject = (title: string, start?: ProjectStart) => run(async () => {
-    const shortFilm = typeof start === 'object' && start.mode === 'short-film' ? start : undefined
-    const created = await api<Project>('/projects', json('POST', shortFilm
-      ? { title, shortFilm: { sourceMode: shortFilm.sourceMode, sourceText: shortFilm.sourceText } }
-      : { title }))
+    const created = await api<Project>('/projects', json('POST', { title }))
     remember(created)
-    if (shortFilm) {
-      page.value = 'short-film'
-      return
-    }
     page.value = 'script'
     if (!start) return
     if (typeof start === 'string') {
@@ -139,7 +143,7 @@ export function useWorkspace() {
         : { mode: 'idea', text: threeShotIdea, localOnly: true }
       remember(await api<Project>(`/projects/${created.id}/script`, json('POST', input)))
       notice.value = start === 'script' ? '已导入三场范例剧本。' : '已用本地模板生成三场范例草稿。'
-    } else if (start.mode !== 'short-film') {
+    } else {
       const scriptPath = `/projects/${created.id}/script`
       try {
         const updated = 'file' in start
@@ -158,9 +162,56 @@ export function useWorkspace() {
       const notices = {
         import: '已导入剧本，可继续编辑。',
         outline: '已从大纲生成草稿，可继续编辑。',
-        idea: '已生成剧本草稿，可继续编辑。',
       }
       notice.value = notices[start.mode]
+    }
+  })
+
+  async function generateAgentDraft(current: Project) {
+    if (current.versions.length) return
+    try {
+      remember(await api<Project>(`/projects/${current.id}/script/idea/resume`, json('POST', {})))
+    } catch (cause) {
+      if (!(cause instanceof ApiError && cause.status === 401)) {
+        const saved = await api<Project>(`/projects/${current.id}`).catch(() => null)
+        if (saved) remember(saved)
+      }
+      throw cause
+    }
+  }
+
+  const resumeAgent = () => run(async () => {
+    const current = project.value
+    if (current?.mode === 'agent' && !current.archivedAt) await generateAgentDraft(current)
+  })
+
+  const createFromPrompt = () => run(async () => {
+    const draft = homeDraft.value
+    const sourceText = draft.mode === 'short-film' && draft.filmSource === 'import' ? draft.text : draft.text.trim()
+    if (!sourceText.trim()) return
+    const title = sourceText.trim().split(/\r\n|\r|\n/u, 1)[0].slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '')
+    let created: Project
+    if (draft.mode === 'short-film') {
+      created = await api<Project>('/projects', json('POST', { title, shortFilm: { sourceMode: draft.filmSource, sourceText } }))
+    } else {
+      if (pendingStarter?.mode !== draft.mode || pendingStarter.prompt !== sourceText) {
+        pendingStarter = { mode: draft.mode, prompt: sourceText, requestId: crypto.randomUUID() }
+      }
+      const { requestId } = pendingStarter
+      created = await api<Project>('/projects', json('POST', draft.mode === 'agent'
+        ? { title, agentStarter: { requestId, prompt: sourceText } }
+        : { title, mediaStarter: { requestId, kind: draft.mode, prompt: sourceText } }))
+    }
+    pendingStarter = undefined
+    remember(created)
+    homeDraft.value = { ...draft, text: '' }
+    page.value = projectLanding(created)
+    if (created.mode === 'agent') await generateAgentDraft(created)
+    if (draft.mode === 'image' || draft.mode === 'video') {
+      const shot = created.shots.find(shot => shot.id === created.starterShotId && !shot.archivedAt)
+      if (shot && !created.manifests.some(manifest => manifest.shot.id === shot.id && manifest.generation?.kind === draft.mode)) {
+        remember(await api<Project>(`/projects/${created.id}/shots/${shot.id}/manifests`, json('POST', { kind: draft.mode })))
+      }
     }
   })
 
@@ -229,12 +280,12 @@ export function useWorkspace() {
   })
 
   function navigate(destination: StudioPage) {
-    if (project.value?.archivedAt && ['short-film', 'script', 'assets', 'director', 'tasks'].includes(destination)) return
+    if (project.value?.archivedAt && ['short-film', 'agent', 'media-generation', 'script', 'assets', 'director', 'tasks'].includes(destination)) return
     page.value = destination
     error.value = ''
     notice.value = ''
   }
 
   return { user, projects, archivedProjects, project, page, textProvider, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
-    openProject, refreshProject, createProject, saveShortFilm, resumeShortFilm, mutate, navigate }
+    openProject, refreshProject, createProject, homeDraft, createFromPrompt, resumeAgent, saveShortFilm, resumeShortFilm, mutate, navigate }
 }

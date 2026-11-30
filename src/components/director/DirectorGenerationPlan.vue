@@ -4,7 +4,7 @@ import { Image as ImageIcon, Video as VideoIcon } from '@lucide/vue'
 import type { AssetReferenceView, AssetType, GenerationJob, ShotImagePlan, ShotManifest, ShotVideoPlan } from '../../../shared/domain.js'
 import { ApiError, api, json } from '../../api'
 
-const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind']; busy: boolean; archived: boolean }>()
+const props = defineProps<{ manifest: ShotManifest; kind: GenerationJob['kind']; busy: boolean; archived: boolean; autoCheck?: boolean }>()
 const emit = defineEmits<{ resultReady: []; usageChanged: [] }>()
 const plan = shallowRef<ShotImagePlan | ShotVideoPlan>()
 const checking = shallowRef(false)
@@ -74,6 +74,12 @@ let pollingStartedAt = 0
 let jobRequestVersion = 0
 
 onMounted(loadLatestJob)
+let autoCheckStarted = false
+watch(() => props.busy, busy => {
+  if (busy || props.archived || !props.autoCheck || autoCheckStarted) return
+  autoCheckStarted = true
+  void checkPlan()
+}, { immediate: true })
 onBeforeUnmount(() => {
   request.abort()
   clearTimeout(pollTimer)
@@ -317,6 +323,7 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
         </a>
         <video v-else :src="resultUrl" controls preload="metadata" playsinline :aria-label="resultLabel"></video>
         <figcaption>{{ resultLabel }}</figcaption>
+        <a v-if="autoCheck" class="result-download" :href="resultUrl" download>下载{{ outputLabel }}</a>
       </figure>
       <button v-if="!archived && latestJob?.canCancel" type="button" class="button secondary"
         :disabled="busy || loadingJob || submitting || cancelling" @click="cancelLatestJob">
@@ -348,5 +355,6 @@ async function confirmGeneration(model: ShotImagePlan['models'][number]) {
 .confirm-generation { display: flex; margin-top: 7px; }
 .plan-output { margin: 0; }
 .plan-output a { display: block; }
+.plan-output .result-download { width: fit-content; margin-top: 5px; }
 .plan-output :is(img, video) { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
 </style>
