@@ -35,10 +35,13 @@ internal static class ManjuStudioLauncher
             {
                 lease = new FileStream(Path.Combine(dataDirectory, "launcher.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException)
+            catch (IOException error)
             {
+                if ((error.HResult & 0xffff) != 32) throw;
                 if (headless) return 5;
-                if (openBrowser && OpenRunningSession(dataDirectory)) return 0;
+                // A second click during startup can rely on the first launch to open the workspace.
+                if (openBrowser && (!File.Exists(Path.Combine(dataDirectory, "session.json")) || OpenRunningSession(dataDirectory)))
+                    return 0;
                 MessageBox.Show("片场已在运行或正在启动。请查看已打开的片场窗口。", ProductName,
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
@@ -57,7 +60,7 @@ internal static class ManjuStudioLauncher
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                using (var window = new StudioWindow(session, openBrowser)) Application.Run(window);
+                using (var window = new StudioWindow(session, openBrowser)) window.Run();
                 return 0;
             }
         }
@@ -141,7 +144,6 @@ internal static class ManjuStudioLauncher
         private Task shutdown;
         private bool stopping;
         private bool closeAllowed;
-        private bool trayHintShown;
 
         internal StudioWindow(StudioSession session, bool openBrowser)
         {
@@ -195,12 +197,22 @@ internal static class ManjuStudioLauncher
                 status.Text = "工作台服务已退出。请查看数据目录中的 studio.log，然后重启片场。";
                 ShowController();
             };
-            Shown += StartStudio;
             FormClosing += OnControllerClosing;
+            FormClosed += delegate { Application.ExitThread(); };
         }
 
-        private async void StartStudio(object sender, EventArgs args)
+        internal void Run()
         {
+            // Pump the tray and service callbacks without showing the controller at startup.
+            CreateHandle();
+            BeginInvoke((Action)StartStudio);
+            Application.Run();
+        }
+
+        private async void StartStudio()
+        {
+            if (stopping) return;
+            if (!openBrowser) ShowController();
             startup = Task.Run(() => session.Start(startupCancellation.Token, Report));
             try
             {
@@ -232,7 +244,11 @@ internal static class ManjuStudioLauncher
         private void OpenBrowser()
         {
             try { OpenWorkspace(session.Url, session.DataDirectory); }
-            catch (Exception) { status.Text = "未能打开浏览器。可在浏览器打开 " + session.Url; }
+            catch (Exception)
+            {
+                status.Text = "未能打开浏览器。可在浏览器打开 " + session.Url;
+                ShowController();
+            }
         }
 
         private void ShowController()
@@ -251,9 +267,6 @@ internal static class ManjuStudioLauncher
                 args.Cancel = true;
                 if (stopping) return;
                 Hide();
-                if (trayHintShown) return;
-                trayHintShown = true;
-                tray.ShowBalloonTip(4000, "片场仍在运行", "在通知区域双击片场图标可恢复窗口。要停止工作台，请选择「退出片场」。", ToolTipIcon.Info);
                 return;
             }
 
