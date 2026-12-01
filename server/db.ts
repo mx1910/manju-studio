@@ -199,5 +199,11 @@ export async function migrate() {
       const checkpoints = await readFile(new URL('./model/short-film-checkpoints.sql', import.meta.url), 'utf8')
       await client.query(checkpoints)
     })
+    await applyMigration(client, '042-asset-image-batches', async () => {
+      await client.query(await readFile(new URL('./model/asset-image-batches.sql', import.meta.url), 'utf8'))
+    })
+    await applyMigration(client, '043-short-film-additional-assets', async () => {
+      await client.query(await readFile(new URL('./model/short-film-additional-assets.sql', import.meta.url), 'utf8'))
+    })
   })
 }

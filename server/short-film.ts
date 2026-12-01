@@ -60,13 +60,19 @@ export async function readShortFilmBrief(client: PoolClient, projectId: string):
              WHERE checkpoint.project_id = brief.project_id AND checkpoint.episode_id = brief.project_id
                AND checkpoint.confirmed_at >= brief.confirmed_at
              ORDER BY checkpoint.confirmed_at, checkpoint.stage
-           ) AS "confirmedStages"
+           ) AS "confirmedStages",
+           ARRAY(SELECT extra.asset_id FROM manju_domain.short_film_additional_assets extra
+             JOIN manju_domain.episode_script_selections selected USING (project_id, episode_id, script_version_id)
+             JOIN manju_domain.assets asset ON (asset.project_id, asset.id) = (extra.project_id, extra.asset_id)
+             WHERE extra.project_id = brief.project_id AND asset.archived_at IS NULL
+             ORDER BY asset.ordinal) AS "additionalAssetIds"
     FROM manju_domain.short_film_briefs brief WHERE project_id = $1
   `, [projectId])
   if (!row) return undefined
-  const { confirmed_at, reference_media_id, ...brief } = row
+  const { confirmed_at, reference_media_id, additionalAssetIds, ...brief } = row
   return { ...brief, ...(confirmed_at ? { confirmedAt: confirmed_at.toISOString() } : {}),
-    ...(reference_media_id ? { referenceMediaId: reference_media_id } : {}) }
+    ...(reference_media_id ? { referenceMediaId: reference_media_id } : {}),
+    ...(additionalAssetIds?.length ? { additionalAssetIds } : {}) }
 }
 
 export function ensureShortFilmBriefConfirmed(brief: ShortFilmBrief | undefined) {

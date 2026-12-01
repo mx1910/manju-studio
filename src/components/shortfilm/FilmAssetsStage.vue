@@ -2,9 +2,13 @@
 import { Check, FilePenLine, Plus, UserRound, Shirt, MapPin, Package, Palette } from '@lucide/vue'
 import { computed, onBeforeUnmount, reactive, shallowRef, useId, watch } from 'vue'
 import type { Asset, AssetType, AssetVersionReference, Project } from '../../../shared/domain'
+import type { AssetImageBatchItem } from '../../../shared/asset-image-batch'
+import { shortFilmRequiredAssetIds } from '../../../shared/short-film-assets'
 import { api, json } from '../../api'
+import { useFilmAssetBatch } from '../../useFilmAssetBatch'
 import AssetMediaPicker from '../AssetMediaPicker.vue'
 import AssetReferenceGeneration from '../AssetReferenceGeneration.vue'
+import FilmAssetBatch from './FilmAssetBatch.vue'
 
 const props = defineProps<{
   project: Project
@@ -24,9 +28,20 @@ const types = {
   style: { label: '画风', icon: Palette },
 } as const
 const typeOrder = Object.keys(types) as AssetType[]
+const requiredIds = computed(() => new Set(shortFilmRequiredAssetIds(props.project)))
 const assets = computed(() => props.project.assets.filter(asset => !asset.archivedAt && asset.versions.length))
+const episodeAssets = computed(() => assets.value.filter(asset => requiredIds.value.has(asset.id)))
+const otherAssets = computed(() => assets.value.filter(asset => !requiredIds.value.has(asset.id)))
+const batch = useFilmAssetBatch(() => props.project, () => props.stage === 'asset-images' && !props.project.archivedAt,
+  updated => emit('projectChange', updated))
+const { view: batchView, pending, submitting, loadError, actionError } = batch
+const batchItems = computed(() => new Map(batchView.value?.items.map(item => [item.assetId, item])))
+const stateLabels: Record<AssetImageBatchItem['state'], string> = {
+  approved: '已就绪', reuse: '可复用', generate: '缺图', adopt: '已有任务',
+  waiting: '等待处理', queued: '已排队', running: '生成中', uncertain: '等待核对', failed: '可重试', blocked: '需处理',
+}
 const groups = computed(() => typeOrder.flatMap(type => {
-  const items = assets.value.filter(asset => asset.type === type)
+  const items = episodeAssets.value.filter(asset => asset.type === type)
   return items.length ? [{ type, ...types[type], items }] : []
 }))
 const mediaById = computed(() => new Map(props.project.media.map(item => [item.id, item])))
@@ -38,7 +53,8 @@ function hasApprovedImage(asset: Asset) {
 const assetId = shallowRef('')
 const versionId = shallowRef('')
 const selected = computed(() => assets.value.find(asset => asset.id === assetId.value)
-  ?? (props.stage === 'asset-images' ? assets.value.find(asset => !hasApprovedImage(asset)) : undefined)
+  ?? (props.stage === 'asset-images' ? episodeAssets.value.find(asset => !hasApprovedImage(asset)) : undefined)
+  ?? episodeAssets.value[0]
   ?? assets.value[0])
 const selectedVersion = computed(() => selected.value?.versions.find(version => version.id === versionId.value)
   ?? selected.value?.versions.at(-1))
@@ -46,11 +62,13 @@ const selectedImages = computed(() => (selectedVersion.value?.mediaIds ?? []).fl
   const image = mediaById.value.get(id)
   return image ? [image] : []
 }))
-const readyCount = computed(() => assets.value.filter(hasApprovedImage).length)
 const official = computed(() => Boolean(selectedVersion.value && selected.value?.approvedVersionId === selectedVersion.value.id))
 const headingId = useId()
 const saving = shallowRef(false)
-const locked = computed(() => props.busy || saving.value || Boolean(props.project.archivedAt))
+const locked = computed(() => props.busy || saving.value || submitting.value || Boolean(props.project.archivedAt))
+const selectedBatch = computed(() => selected.value && batchItems.value.get(selected.value.id))
+const batchProcessing = computed(() => selectedBatch.value
+  && ['waiting', 'queued', 'running', 'uncertain', 'adopt'].includes(selectedBatch.value.state))
 const error = shallowRef('')
 const editing = shallowRef(false)
 const creating = shallowRef(false)
@@ -60,7 +78,7 @@ const newAsset = reactive({ type: 'prop' as Exclude<AssetType, 'look'>, name: ''
 const canSave = computed(() => Boolean(description.value.trim()) && (description.value.trim() !== selectedVersion.value?.description
   || mediaIds.value.join(',') !== (selectedVersion.value?.mediaIds ?? []).join(',')))
 
-watch([saving, editing, creating], ([busy, hasDraft, adding]) => emit('busyChange', busy || hasDraft || adding))
+watch([saving, editing, creating, submitting], ([busy, hasDraft, adding, sending]) => emit('busyChange', busy || hasDraft || adding || sending))
 watch([() => selected.value?.id, () => selected.value?.versions.at(-1)?.id], ([asset, latest], [previousAsset, previousLatest]) => {
   if (asset !== previousAsset) editing.value = false
   else if (latest && latest !== previousLatest && !editing.value) versionId.value = latest
@@ -128,11 +146,12 @@ function uploadReference(file: File) {
 }
 
 function addAsset() {
-  if (!newAsset.name.trim() || !newAsset.description.trim()) return
+  const shortFilmVersionId = props.project.approvedScriptId
+  if (!shortFilmVersionId || !newAsset.name.trim() || !newAsset.description.trim()) return
   void update(async () => {
     const oldIds = new Set(assets.value.map(asset => asset.id))
     const project = await api<Project>(`/projects/${props.project.id}/assets`, json('POST', {
-      type: newAsset.type, name: newAsset.name.trim(), description: newAsset.description.trim(),
+      type: newAsset.type, name: newAsset.name.trim(), description: newAsset.description.trim(), shortFilmVersionId,
     }))
     const created = project.assets.find(asset => !asset.archivedAt && !oldIds.has(asset.id))
     if (created) chooseAsset(created.id)
@@ -140,6 +159,17 @@ function addAsset() {
     newAsset.name = ''
     newAsset.description = ''
     creating.value = false
+  })
+}
+
+function includeSelected() {
+  const asset = selected.value
+  const versionId = props.project.approvedScriptId
+  if (!asset || !versionId || requiredIds.value.has(asset.id)) return
+  void update(async () => {
+    const updated = await api<Project>(`/projects/${props.project.id}/short-film/assets/${asset.id}/include`,
+      json('POST', { versionId }))
+    emit('projectChange', updated)
   })
 }
 
@@ -172,10 +202,12 @@ async function showGeneratedVersion(id: string) {
   <section class="film-assets" :aria-labelledby="headingId" :aria-busy="saving">
     <header class="assets-heading">
       <h3 :id="headingId">{{ stage === 'asset-design' ? '角色、场景与道具设计' : '角色、场景与道具图' }}</h3>
-      <span v-if="stage === 'asset-images' && assets.length" class="muted">{{ readyCount }} / {{ assets.length }} 项已有正式参考图</span>
       <button v-if="stage === 'asset-design' && !creating && !editing && !project.archivedAt" class="button secondary" type="button"
-        :disabled="locked" @click="creating = true"><Plus :size="15" aria-hidden="true" /> 添加资产</button>
+        :disabled="locked" @click="creating = true"><Plus :size="15" aria-hidden="true" /> 添加本集资产</button>
     </header>
+    <FilmAssetBatch v-if="stage === 'asset-images' && !project.archivedAt" :view="batchView" :pending-units="pending?.expectedUnits"
+      :submitting="submitting" :busy="locked || editing || creating" :load-error="loadError" :action-error="actionError"
+      @submit="batch.submit" @refresh="batch.refresh" />
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <form v-if="creating" class="asset-edit" @submit.prevent="addAsset">
       <div class="asset-fields">
@@ -201,9 +233,18 @@ async function showGeneratedVersion(id: string) {
           <button v-for="asset in group.items" :key="asset.id" :aria-pressed="asset.id === selected.id"
             :disabled="locked || editing" type="button" class="asset-tab" @click="chooseAsset(asset.id)">
             <component :is="group.icon" :size="16" aria-hidden="true" /><span>{{ asset.name }}</span>
-            <Check v-if="stage === 'asset-images' && hasApprovedImage(asset)" :size="14" aria-label="参考图已确认" />
+            <small v-if="batchItems.has(asset.id)" class="asset-state">{{ stateLabels[batchItems.get(asset.id)!.state] }}</small>
+            <Check v-else-if="stage === 'asset-images' && hasApprovedImage(asset)" :size="14" aria-label="参考图已确认" />
           </button>
         </section>
+        <label v-if="otherAssets.length" class="asset-library-select">
+          其他项目资产（{{ otherAssets.length }}）
+          <select :value="requiredIds.has(selected.id) ? '' : selected.id" :disabled="locked || editing"
+            @change="chooseAsset(($event.target as HTMLSelectElement).value)">
+            <option disabled value="">选择资产单独处理</option>
+            <option v-for="asset in otherAssets" :key="asset.id" :value="asset.id">{{ types[asset.type].label }} · {{ asset.name }}</option>
+          </select>
+        </label>
       </div>
       <section class="asset-inspect" :aria-label="selected.name">
         <header class="asset-inspect-header">
@@ -227,6 +268,7 @@ async function showGeneratedVersion(id: string) {
         </form>
         <template v-else>
           <p class="asset-description">{{ selectedVersion.description }}</p>
+          <p v-if="selectedBatch?.detail" class="muted" role="status">{{ selectedBatch.detail }}</p>
           <div v-if="stage === 'asset-images' && selectedImages.length" class="reference-thumbs">
             <figure v-for="(image, index) in selectedImages" :key="image.id">
               <img :src="`/api/projects/${project.id}/media/${image.id}`" :alt="`${selected.name}参考图 ${index + 1}`"
@@ -235,6 +277,9 @@ async function showGeneratedVersion(id: string) {
             </figure>
           </div>
           <div v-if="!project.archivedAt" class="asset-actions">
+            <button v-if="!requiredIds.has(selected.id)" class="button secondary" type="button" :disabled="locked" @click="includeSelected">
+              <Plus :size="16" aria-hidden="true" /> 加入本集资产
+            </button>
             <button class="button secondary" type="button" :disabled="locked" @click="editVersion">
               <FilePenLine :size="16" aria-hidden="true" /> {{ stage === 'asset-design' ? '编辑设计' : '上传或选择参考图' }}
             </button>
@@ -245,7 +290,8 @@ async function showGeneratedVersion(id: string) {
             </span>
           </div>
           <AssetReferenceGeneration v-if="stage === 'asset-images' && !project.archivedAt"
-            :project-id="project.id" :asset-id="selected.id" :version-id="selectedVersion.id" :busy="locked" @result="showGeneratedVersion" />
+            :project-id="project.id" :asset-id="selected.id" :version-id="selectedVersion.id" :busy="locked"
+            :disable-generation="Boolean(batchProcessing)" @result="showGeneratedVersion" @jobs-change="batch.refresh" />
         </template>
       </section>
     </div>
@@ -259,10 +305,13 @@ async function showGeneratedVersion(id: string) {
 .assets-heading h3 { font-size: 1.06rem; }
 .asset-layout { display: grid; grid-template-columns: minmax(140px, .72fr) minmax(0, 2.5fr); gap: 16px; }
 .asset-groups { display: grid; gap: 14px; align-content: start; min-width: 0; }
+.asset-library-select { display: grid; gap: 5px; color: var(--muted); font-size: .78rem; }
+.asset-library-select select { min-width: 0; max-width: 100%; }
 .asset-group { gap: 4px; }
 .asset-group h4 { font-size: .76rem; font-weight: 650; color: var(--muted); margin-block-end: 2px; }
 .asset-tab { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 37px; padding: 6px 8px; text-align: left; border: 1px solid transparent; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; }
 .asset-tab svg { flex: none; color: var(--muted); }
+.asset-state { font-size: .72rem; color: var(--muted); }
 .asset-tab span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .asset-tab[aria-pressed="true"] { border-color: var(--line); background: color-mix(in srgb, var(--accent) 13%, transparent); }
 .asset-tab[aria-pressed="true"] svg { color: var(--accent); }

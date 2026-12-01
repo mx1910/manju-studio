@@ -103,7 +103,7 @@ async function archivedProject(client: PoolClient, { projectId, accountId }: Sco
   return Boolean(project.archived_at)
 }
 
-async function assetVersion(client: PoolClient, scope: Scope, versionId: string): Promise<QuoteContext> {
+export async function assetVersion(client: PoolClient, scope: Scope, versionId: string): Promise<QuoteContext> {
   const { rows: [version] } = await client.query<QuoteContext>(`
     SELECT asset.kind, asset.name, asset.archived_at, version.description, profile.details, brief.visual_style,
       (SELECT count(*)::integer FROM manju_domain.asset_media_links link
@@ -120,7 +120,7 @@ async function assetVersion(client: PoolClient, scope: Scope, versionId: string)
   return version
 }
 
-function makeQuote(scope: Scope, versionId: string, version: QuoteContext): { quote: AssetImageQuote; snapshot: AssetImageSnapshot } | null {
+export function makeQuote(scope: Scope, versionId: string, version: QuoteContext): { quote: AssetImageQuote; snapshot: AssetImageSnapshot } | null {
   if (version.archived_at || version.reference_count >= MAX_ASSET_REFERENCES || !version.description.trim()) return null
   const aspect = version.kind === 'location' ? '16:9' : '1:1'
   const config = imageModelConfig
@@ -147,6 +147,21 @@ function makeQuote(scope: Scope, versionId: string, version: QuoteContext): { qu
 }
 
 export const assetImageJobsRouter = Router({ mergeParams: true })
+
+export async function insertAssetImageJob(
+  client: PoolClient, scope: Scope, versionId: string, requestId: string, plan: NonNullable<ReturnType<typeof makeQuote>>,
+) {
+  const { projectId, accountId, assetId } = scope
+  const { rows: [job] } = await client.query<JobRow>(`
+    INSERT INTO manju_domain.asset_image_jobs
+      (project_id, id, asset_id, base_version_id, idempotency_key, requested_by, state, snapshot, snapshot_sha256, reserved_units)
+    VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7, $8, $9) RETURNING ${jobColumns}
+  `, [projectId, randomUUID(), assetId, versionId, requestId, accountId, plan.snapshot, plan.quote.planHash, plan.quote.estimatedUnits])
+  await recordProjectEvent(client, projectId, accountId, {
+    action: 'asset.image_submitted', subjectId: job.id, facts: { assetId, baseVersionId: versionId },
+  })
+  return toJob(job)
+}
 
 assetImageJobsRouter.get('/', async (req, res) => {
   const scope = requestScope(req.params, res.locals.user as User)
@@ -189,16 +204,16 @@ assetImageJobsRouter.post('/', async (req, res) => {
     if (plan.quote.planHash !== planHash || plan.quote.estimatedUnits !== expectedUnits) {
       throw new HttpError(409, '图片设置或额度报价已变化，请刷新后重新确认。')
     }
+    // A batch confirmation authorizes one image per design, including requests waiting for an execution slot.
+    const pending = await client.query(`
+      SELECT 1 FROM manju_domain.asset_image_batch_jobs plan
+      JOIN manju_domain.asset_image_jobs job ON (job.project_id, job.id) = (plan.project_id, plan.job_id)
+      WHERE job.project_id = $1 AND job.asset_id = $2 AND job.base_version_id = $3
+        AND job.state IN ('queued', 'running', 'uncertain')
+    `, [projectId, assetId, versionId])
+    if (pending.rowCount) throw new HttpError(409, '此版本的批量参考图任务仍在处理中，请查看现有任务。')
     await reserveGenerationUnits(client, accountId, expectedUnits)
-    const { rows: [job] } = await client.query<JobRow>(`
-      INSERT INTO manju_domain.asset_image_jobs
-        (project_id, id, asset_id, base_version_id, idempotency_key, requested_by, state, snapshot, snapshot_sha256, reserved_units)
-      VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7, $8, $9) RETURNING ${jobColumns}
-    `, [projectId, randomUUID(), assetId, versionId, requestId, accountId, plan.snapshot, planHash, expectedUnits])
-    await recordProjectEvent(client, projectId, accountId, {
-      action: 'asset.image_submitted', subjectId: job.id, facts: { assetId, baseVersionId: versionId },
-    })
-    return toJob(job)
+    return insertAssetImageJob(client, scope, versionId, requestId, plan)
   })
   res.status(202).json(result)
 })

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { parseScenes, classifyScriptLine, explicitCharacters } from '../server/script.ts'
+import { extractAssetRequirements, reconcileCharacterRequirements } from '../server/asset-requirement-roles.ts'
 
 const serverUrl = process.argv[2] ?? ''
 assert.match(serverUrl, /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/u,
@@ -12,6 +14,23 @@ assert(['postgresql:', 'postgres:'].includes(database.protocol) && database.host
   && database.port && /^\/[^/]+$/u.test(database.pathname) && !database.search && !database.hash,
 'Use an explicit PostgreSQL database name and port on 127.0.0.1 for validation.')
 const { pool } = await import('../server/db.ts')
+
+// Before 0.1.18 these two kinds of directions were stored in the approved plan as names.
+const directionScene = '第1场：邮局\n镜头切换：相机跟至门口。\n乔叔在信纸上写下：“好。”\n小周（画外音）：出发。'
+const namedScene = '第2场：影棚\n人物：镜头切换\n镜头切换：把灯打开。'
+const cueScenes = parseScenes(directionScene + '\n' + namedScene)
+assert.deepEqual(cueScenes.map(scene => scene.characters), [['乔叔', '小周'], ['镜头切换']])
+assert.deepEqual(classifyScriptLine('镜头特写：水落在纸上。'), {kind: 'action'})
+assert.deepEqual(classifyScriptLine('乔叔在信纸上写下：“好。”'), {kind: 'action'})
+const prior = [
+  { type: 'character', name: '镜头切换', sceneIds: cueScenes.map(s => s.id) },
+  { type: 'character', name: '乔叔在信纸上写下', sceneIds: [cueScenes[0].id] },
+  { type: 'character', name: '小周', sceneIds: [cueScenes[0].id] },
+]
+const repaired = reconcileCharacterRequirements(prior, new Map(cueScenes.map(s => [s.id, explicitCharacters(s.text)])))
+const namesAndScenes = items => items.filter(i => i.type === 'character').map(i => [i.name, i.sceneIds]).sort()
+assert.deepEqual(namesAndScenes(repaired),
+  namesAndScenes(extractAssetRequirements({ versionId: randomUUID(), scenes: cueScenes }).items))
 
 const script = [
   '第1场：旧站台', '人物：林夏、乔叔', '林夏：这趟车什么时候开？🚉', '乔叔：天亮以后。', '',

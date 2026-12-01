@@ -4,8 +4,8 @@ import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { AssetImageJob, AssetImageJobsView, AssetImageQuote } from '../../shared/domain.js'
 import { ApiError, api, json } from '../api'
 
-const props = defineProps<{ projectId: string; assetId: string; versionId: string; busy: boolean }>()
-const emit = defineEmits<{ result: [versionId: string] }>()
+const props = defineProps<{ projectId: string; assetId: string; versionId: string; busy: boolean; disableGeneration?: boolean }>()
+const emit = defineEmits<{ result: [versionId: string]; jobsChange: [] }>()
 
 interface Submission {
   versionId: string
@@ -133,7 +133,7 @@ function updateJob(result: AssetImageJob) {
 
 async function submit() {
   const current = quote.value
-  if (locked.value || loading.value) return
+  if (locked.value || loading.value || (!pending.value && props.disableGeneration)) return
   let payload = pending.value
   if (!payload) {
     if (loadError.value || !current || current.versionId !== props.versionId
@@ -163,6 +163,7 @@ async function submit() {
     startedJobs.add(job.id)
     rememberPending()
     updateJob(job)
+    emit('jobsChange')
   } catch (cause) {
     if (actionRequest !== request || request.signal.aborted || selectedScope !== storageKey.value) return
     if (cause instanceof ApiError && cause.status < 500 && cause.status !== 429) {
@@ -198,6 +199,7 @@ async function cancel(job: AssetImageJob) {
       throw new ApiError(409, '任务状态已变化，请查看最新进度。')
     }
     updateJob(result)
+    emit('jobsChange')
   } catch (cause) {
     if (actionRequest !== request || request.signal.aborted || selectedScope !== storageKey.value) return
     actionError.value = cause instanceof ApiError ? cause.message : '未收到取消回执，请查看最新进度。'
@@ -262,6 +264,7 @@ onBeforeUnmount(stopRequests)
         再次确认同一请求
       </button>
     </div>
+    <p v-else-if="disableGeneration" class="muted" role="status">这项资产已有生成任务，可在上方查看进度。</p>
     <div v-else-if="quote" class="asset-image-confirm">
       <p class="muted">{{ quote.modelName }} · 预计 {{ units.format(quote.estimatedUnits) }} 单位</p>
       <label class="asset-image-consent">

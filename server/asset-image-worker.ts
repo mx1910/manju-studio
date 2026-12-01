@@ -4,9 +4,11 @@ import type { PoolClient } from 'pg'
 import { configuredImageModel, generateAgnesAssetImage } from './agnes-image-provider.ts'
 import { imageModelConfig, isAgnesSubmissionRefused } from './agnes.ts'
 import { assetImageSnapshotSchema, hashAssetImagePlan } from './asset-image-jobs.ts'
+import { approveBatchResult, batchApprovalCurrent } from './asset-image-batch.ts'
 import { recordProjectEvent } from './audit.ts'
 import { transaction } from './db.ts'
 import { releaseGenerationReservation } from './generation-worker.ts'
+import { availableGenerationSlots, lockGenerationBudget, MAX_ACTIVE_PER_ACCOUNT } from './generation-jobs.ts'
 import { HttpError } from './http.ts'
 import { MAX_ASSET_REFERENCES, prepareImage, saveGeneratedImage } from './media.ts'
 import { readProjectState } from './model/read-project.ts'
@@ -31,25 +33,35 @@ const checkIntervalMs = 1_000
 
 async function claimNextAssetImageJob(): Promise<ClaimedJob | undefined> {
   return transaction(async (client) => {
+    const { rows: [candidate] } = await client.query<{ project_id: string; id: string; requested_by: string; admitted: boolean | null }>(`
+      SELECT job.project_id, job.id, job.requested_by, batch.admitted
+      FROM manju_domain.asset_image_jobs job
+      JOIN public.projects project ON project.id = job.project_id
+      LEFT JOIN manju_domain.asset_image_batch_jobs batch ON (batch.project_id, batch.job_id) = (job.project_id, job.id)
+      WHERE (job.state = 'queued' OR (job.state = 'running' AND job.submission_started_at IS NULL
+          AND job.lease_expires_at <= clock_timestamp()))
+        AND (batch.admitted IS DISTINCT FROM false OR
+          (SELECT count(*) FROM manju_domain.active_generation_slots slots WHERE slots.requested_by = job.requested_by) < $1)
+      ORDER BY job.created_at, job.project_id, job.id
+      LIMIT 1 FOR UPDATE OF project SKIP LOCKED
+    `, [MAX_ACTIVE_PER_ACCOUNT])
+    if (!candidate) return
+    if (candidate.admitted === false) {
+      await lockGenerationBudget(client, candidate.requested_by)
+      if (!await availableGenerationSlots(client, candidate.requested_by)) return
+      await client.query('UPDATE manju_domain.asset_image_batch_jobs SET admitted = true WHERE project_id = $1 AND job_id = $2',
+        [candidate.project_id, candidate.id])
+    }
     const { rows: [job] } = await client.query<ClaimedJob>(`
-      WITH next_job AS (
-        SELECT job.project_id, job.id
-        FROM manju_domain.asset_image_jobs job
-        JOIN public.projects project ON project.id = job.project_id
-        WHERE job.state = 'queued' OR (job.state = 'running' AND job.submission_started_at IS NULL
-          AND job.lease_expires_at <= clock_timestamp())
-        ORDER BY job.created_at, job.project_id, job.id
-        LIMIT 1 FOR UPDATE OF project SKIP LOCKED
-      )
       UPDATE manju_domain.asset_image_jobs job
       SET state = 'running', lease_token = $1, lease_expires_at = clock_timestamp() + interval '30 seconds'
-      FROM next_job WHERE (job.project_id, job.id) = (next_job.project_id, next_job.id)
+      WHERE (job.project_id, job.id) = ($2, $3)
         AND (job.state = 'queued' OR (job.state = 'running' AND job.submission_started_at IS NULL
           AND job.lease_expires_at <= clock_timestamp()))
       RETURNING job.project_id AS "projectId", job.id AS "jobId", job.asset_id AS "assetId",
         job.base_version_id AS "baseVersionId", job.lease_token AS "leaseToken", job.reserved_units AS "reservedUnits",
         job.snapshot, job.snapshot_sha256 AS "snapshotHash"
-    `, [randomUUID()])
+    `, [randomUUID(), candidate.project_id, candidate.id])
     return job
   })
 }
@@ -65,7 +77,7 @@ async function lockProject(client: PoolClient, projectId: string) {
 async function startSubmission(lease: Lease): Promise<boolean> {
   return transaction(async (client) => {
     const project = await lockProject(client, lease.projectId)
-    if (project.archived_at) return false
+    if (project.archived_at || await batchApprovalCurrent(client, lease.projectId, lease.jobId) === false) return false
     const result = await client.query(`
       UPDATE manju_domain.asset_image_jobs job
       SET submission_started_at = clock_timestamp(),
@@ -79,7 +91,7 @@ async function startSubmission(lease: Lease): Promise<boolean> {
   })
 }
 
-async function saveResultVersion(client: PoolClient, projectId: string, job: JobRow, image: PreparedImage) {
+async function saveResultVersion(client: PoolClient, projectId: string, jobId: string, job: JobRow, image: PreparedImage, archived: boolean) {
   const previous = await readProjectState(client, projectId)
   const asset = previous.assets.find(entry => entry.id === job.asset_id)
   const base = asset?.versions.find(version => version.id === job.base_version_id)
@@ -92,14 +104,16 @@ async function saveResultVersion(client: PoolClient, projectId: string, job: Job
   }
   const assets = previous.assets.map(entry => entry.id === asset.id ? { ...entry, versions: [...entry.versions, version] } : entry)
   await saveGeneratedImage(client, projectId, image)
-  await writeProjectState(client, projectId, job.requested_by, previous, { ...previous, assets }, false)
+  const next = { ...previous, assets }
+  if (!archived && await batchApprovalCurrent(client, projectId, jobId, previous)) approveBatchResult(next, asset.id, version.id)
+  await writeProjectState(client, projectId, job.requested_by, previous, next, false)
   await client.query('UPDATE public.projects SET revision = revision + 1, updated_at = clock_timestamp() WHERE id = $1', [projectId])
   return version.id
 }
 
 async function settleAssetImageJob(key: JobKey, leaseToken: string | null, outcome: Outcome) {
   return transaction(async (client) => {
-    await lockProject(client, key.projectId)
+    const project = await lockProject(client, key.projectId)
     const { rows: [job] } = await client.query<JobRow>(`
       SELECT requested_by, asset_id, base_version_id, reserved_units
       FROM manju_domain.asset_image_jobs
@@ -110,7 +124,8 @@ async function settleAssetImageJob(key: JobKey, leaseToken: string | null, outco
     `, [key.projectId, key.jobId, leaseToken])
     if (!job) throw new HttpError(409, '资产图任务租约已失效或任务已结算。')
 
-    const versionId = outcome.state === 'succeeded' ? await saveResultVersion(client, key.projectId, job, outcome.image) : null
+    const versionId = outcome.state === 'succeeded'
+      ? await saveResultVersion(client, key.projectId, key.jobId, job, outcome.image, Boolean(project.archived_at)) : null
     const actualUnits = outcome.state === 'succeeded' ? job.reserved_units : 0
     await client.query(`
       UPDATE manju_domain.asset_image_jobs

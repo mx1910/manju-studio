@@ -8,6 +8,7 @@ import type {
 } from '../shared/domain.ts'
 import { assetReferenceViewKinds, mediaStarterPromptLimit, outlineDuration, scriptDraftInputLimit, shortFilmCheckpointStages } from '../shared/domain.ts'
 import { assetImageJobsRouter } from './asset-image-jobs.ts'
+import { assetImageBatchRouter } from './asset-image-batch.ts'
 import { generateAssetRequirements } from './asset-requirements.ts'
 import { assetRevisionSuggestionRouter } from './asset-revision-suggestion.ts'
 import { recordProjectEvent, recordSecurityEvent } from './audit.ts'
@@ -105,6 +106,7 @@ const assetInput = assetVersionInput.extend({
   type: z.enum(['character', 'look', 'location', 'prop', 'style']),
   name: assetName,
   characterId: uuid.optional(),
+  shortFilmVersionId: uuid.optional(),
 })
 
 async function project(client: PoolClient, row: ProjectRow, state?: ProjectState): Promise<Project> {
@@ -328,6 +330,7 @@ projectRouter.use('/:id/shots/:shotId/candidates', shotCandidatesRouter)
 projectRouter.use('/:id/shots/:shotId/image-plan', shotImagePlanRouter)
 projectRouter.use('/:id/shots/:shotId/video-plan', shotVideoPlanRouter)
 projectRouter.use('/:id/assets/:assetId/reference-images', assetImageJobsRouter)
+projectRouter.use('/:id/short-film/reference-images', assetImageBatchRouter)
 projectRouter.use('/:id/assets/:assetId/revision-suggestion', assetRevisionSuggestionRouter)
 projectRouter.use('/:id/videos', generatedVideoRouter)
 projectRouter.use('/:id/final-video', finalVideoRouter)
@@ -1026,10 +1029,33 @@ projectRouter.post('/:id/assets/requirements', async (req, res) => {
   res.json(await readOwnedProject(projectId, user.id))
 })
 
-projectRouter.post('/:id/assets', async (req, res) => {
-  const { type, name, characterId, ...input } = assetInput.parse(req.body)
+async function includeShortFilmAsset(client: PoolClient, record: ProjectState, projectId: string, versionId: string, assetId: string) {
+  const { brief } = shortFilmAssetContext(record, versionId)
+  if (record.versions.at(-1)?.id !== versionId) throw new HttpError(409, '请先确认最新剧本后再加入本集资产。')
+  if (record.assetRequirements?.scriptVersionId === versionId && record.assetRequirements.items.some(item => item.existingAssetId === assetId)) return false
+  const added = await client.query(`INSERT INTO manju_domain.short_film_additional_assets
+    (project_id, episode_id, script_version_id, asset_id) VALUES ($1, $1, $2, $3) ON CONFLICT DO NOTHING`, [projectId, versionId, assetId])
+  if (!added.rowCount) return false
+  await client.query(`DELETE FROM manju_domain.short_film_checkpoints
+    WHERE project_id = $1 AND script_version_id = $2 AND stage <> 'asset-design'`, [projectId, versionId])
+  brief.additionalAssetIds = [...(brief.additionalAssetIds ?? []), assetId]
+  return true
+}
+
+projectRouter.post('/:id/short-film/assets/:assetId/include', async (req, res) => {
+  const { versionId } = versionAction.parse(req.body)
   const user = res.locals.user as User
-  res.status(201).json(await changeProject(req.params.id, user.id, (record) => {
+  res.json(await changeProject(req.params.id, user.id, (record, client) => {
+    const asset = findAsset(record, req.params.assetId)
+    requireActiveAsset(asset)
+    return includeShortFilmAsset(client, record, req.params.id, versionId, asset.id)
+  }))
+})
+
+projectRouter.post('/:id/assets', async (req, res) => {
+  const { type, name, characterId, shortFilmVersionId, ...input } = assetInput.parse(req.body)
+  const user = res.locals.user as User
+  res.status(201).json(await changeProject(req.params.id, user.id, async (record, client) => {
     if (type === 'look') {
       if (!characterId || findAsset(record, characterId).type !== 'character') {
         throw new HttpError(422, '请为外观选择此项目内的角色。')
@@ -1038,7 +1064,9 @@ projectRouter.post('/:id/assets', async (req, res) => {
       throw new HttpError(422, '只有外观资产可以指定所属角色。')
     }
     const version = newAssetVersion(record, type, input)
-    record.assets.push({ id: randomUUID(), type, name, characterId, versions: [version], approvedVersionId: null })
+    const id = randomUUID()
+    record.assets.push({ id, type, name, characterId, versions: [version], approvedVersionId: null })
+    if (shortFilmVersionId) await includeShortFilmAsset(client, record, req.params.id, shortFilmVersionId, id)
     return true
   }))
 })

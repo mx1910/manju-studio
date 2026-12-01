@@ -89,6 +89,7 @@ export interface ShortFilmBrief extends ShortFilmSeed {
   referenceMediaId?: string
   confirmedAt?: string
   confirmedStages?: ShortFilmCheckpointStage[]
+  additionalAssetIds?: string[]
   proposal?: ScriptTextGeneration
 }
 

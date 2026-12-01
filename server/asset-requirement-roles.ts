@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { HttpError } from './http.ts'
+import { characterFromCue } from './script.ts'
 
 export interface AssetScriptSource {
   versionId: string
@@ -25,6 +26,24 @@ const ordinalScene = /^(?:第[０-９0-9零〇一二三四五六七八九十百]
 
 export function assetRequirementNameKey(name: string) {
   return name.normalize('NFKC').trim().toLowerCase()
+}
+
+// Reconcile legacy inferred labels without changing the approved source or deleting its assets.
+export function reconcileCharacterRequirements(items: Requirement[], declaredByScene: Map<string, Set<string>>): Requirement[] {
+  if (!items.some(item => item.type === 'character' && characterFromCue(item.name) !== item.name)) return items
+  const corrected = new Map<string, Requirement>()
+  for (const item of items) {
+    for (const sceneId of item.sceneIds) {
+      const name = item.type === 'character' && !declaredByScene.get(sceneId)?.has(item.name)
+        ? characterFromCue(item.name) : item.name
+      if (!name) continue
+      const key = item.type + '/' + assetRequirementNameKey(name)
+      const prior = corrected.get(key)
+      if (!prior) corrected.set(key, { type: item.type, name, sceneIds: [sceneId] })
+      else if (!prior.sceneIds.includes(sceneId)) prior.sceneIds.push(sceneId)
+    }
+  }
+  return [...corrected.values()]
 }
 
 function unresolvedName(type: Requirement['type'], key: string) {

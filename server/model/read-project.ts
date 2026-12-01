@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import type { Asset, AssetProfile, AssetRequirement, AssetVersion, Project, ProjectMedia, ProjectSummary, ScriptScene, ScriptSuggestion, ScriptVersion, Shot, ShotManifest, SourceScript, StoryEvent } from '../../shared/domain.ts'
-import { assetRequirementNameKey } from '../asset-requirement-roles.ts'
+import { assetRequirementNameKey, reconcileCharacterRequirements } from '../asset-requirement-roles.ts'
+import { characterFromCue, explicitCharacters } from '../script.ts'
 import type { ScriptAnalysis } from '../script-analysis.ts'
 import { readShortFilmBrief } from '../short-film.ts'
 
@@ -255,6 +256,18 @@ export async function readProjectState(client: PoolClient, projectId: string): P
     ORDER BY script_version_id, sequence`, params)
 
   const scenesByVersion = groupBy(sceneRows, (row) => row.script_version_id)
+  const declaredByScene = new Map<string, Set<string>>()
+  const scriptsById = new Map(versionRows.map(row => [row.id, row.body]))
+  for (const scene of sceneRows) {
+    if (!scene.characters.some(name => characterFromCue(name) !== name)) continue
+    const text = scriptsById.get(scene.script_version_id)?.slice(scene.source_start, scene.source_end) ?? ''
+    const declared = explicitCharacters(text)
+    declaredByScene.set(scene.id, declared)
+    scene.characters = [...new Set(scene.characters.flatMap(name => {
+      const character = declared.has(name) ? name : characterFromCue(name)
+      return character ? [character] : []
+    }))]
+  }
   const analysisByScene = new Map(analyses.flatMap(({ version_id, scenes }) =>
     scenes.map(({ id, segments }) => [`${version_id}/${id}`, segments] as const)))
   const suggestionsByVersion = new Map(suggestionSets.map(({ version_id, suggestions }) => [version_id, suggestions]))
@@ -284,7 +297,7 @@ export async function readProjectState(client: PoolClient, projectId: string): P
     approvedScriptId: origin?.approved_script_id ?? null,
     ...(requirements ? { assetRequirements: {
       scriptVersionId: requirements.script_version_id,
-      items: requirements.items.map((item) => {
+      items: reconcileCharacterRequirements(requirements.items, declaredByScene).map((item) => {
         const existingAssetId = catalog.get(`${item.type}/${assetRequirementNameKey(item.name)}`)
         return existingAssetId ? { ...item, existingAssetId } : item
       }),

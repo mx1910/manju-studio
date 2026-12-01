@@ -147,7 +147,7 @@ function advance() {
 
       <template v-else-if="active.key === 'asset-design' || active.key === 'asset-images'">
         <button v-if="active.key === 'asset-design' && !active.ready" class="button primary film-step-action" type="button"
-          :disabled="locked" @click="emit('prepareAssets')">{{ busy ? '正在准备…' : '准备资产草案' }}</button>
+          :disabled="locked" @click="emit('prepareAssets')">{{ busy ? '正在准备…' : '一键准备全部资产草案' }}</button>
         <FilmAssetsStage v-else :key="active.key" :project="project" :busy="locked" :stage="active.key" :refresh-project="refreshProject"
           @select-asset="assetTarget = $event" @busy-change="panelBusy = $event" @project-change="emit('projectChange', $event)" />
       </template>

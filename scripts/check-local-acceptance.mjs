@@ -10,7 +10,7 @@ import pg from 'pg'
 const checks = [
   'account-boundaries', 'agent-tools', 'audit-events',
   'script-original', 'script-analysis', 'idea-workflow', 'outline-workflow', 'short-film-workflow', 'short-film-model-draft', 'script-suggestions', 'script-storyboard',
-  'asset-requirements', 'asset-profiles', 'asset-version-locks', 'asset-impacts', 'asset-image-worker',
+  'asset-requirements', 'asset-profiles', 'asset-version-locks', 'asset-impacts', 'asset-image-worker', 'asset-image-batch',
   'three-shots', 'shot-management', 'shot-asset-bindings', 'shot-blocking', 'world-state',
   'director-canvas', 'shot-continuity', 'shot-manifest', 'generation-jobs',
 ]
@@ -120,13 +120,15 @@ async function runCheck(name, admin) {
     MANJU_MEDIA_STORAGE: 'postgres',
   })
   const processes = {}
-  if (name === 'short-film-model-draft') {
+  if (name === 'short-film-model-draft' || name === 'asset-image-batch') {
     let modelPort = await freePort()
     while (modelPort === port) modelPort = await freePort()
+    const kind = name === 'short-film-model-draft' ? 'TEXT' : 'IMAGE'
     Object.assign(env, {
       MANJU_DESKTOP_CONTROL: '1', MANJU_DESKTOP_SETTINGS_DIR: tmpdir(),
-      MANJU_TEXT_BASE_URL: `http://127.0.0.1:${modelPort}/v1`,
-      MANJU_TEXT_KEY: 'film-regression-fixture', MANJU_TEXT_MODEL: 'gpt-5-fixture',
+      [`MANJU_${kind}_BASE_URL`]: `http://127.0.0.1:${modelPort}/v1`,
+      [`MANJU_${kind}_KEY`]: 'film-regression-fixture',
+      [`MANJU_${kind}_MODEL`]: kind === 'TEXT' ? 'gpt-5-fixture' : 'asset-image-fixture',
     })
   }
   const timeout = AbortSignal.any([cancellation.signal, AbortSignal.timeout(name === 'shot-manifest' ? 300_000 : 180_000)])

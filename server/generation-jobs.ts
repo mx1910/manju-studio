@@ -12,7 +12,7 @@ import { knownLocalApprovalQuery, releaseGenerationReservation } from './generat
 import { HttpError } from './http.ts'
 
 const uuid = z.uuid().transform((value) => value.toLowerCase())
-const MAX_ACTIVE_PER_ACCOUNT = 3
+export const MAX_ACTIVE_PER_ACCOUNT = 3
 const submissionSchema = z.object({
   projectId: uuid,
   episodeId: uuid,
@@ -109,18 +109,19 @@ export async function lockGenerationBudget(client: PoolClient, accountId: string
 }
 
 // Call under the account's budget row lock so both kinds of task share the active limit.
-export async function reserveGenerationUnits(client: PoolClient, accountId: string, units: number): Promise<void> {
+export async function availableGenerationSlots(client: PoolClient, accountId: string): Promise<number> {
   const { rows: [active] } = await client.query<{ count: number }>(`
-    SELECT count(*)::integer AS count FROM (
-      SELECT 1 FROM manju_domain.generation_jobs
-      WHERE requested_by = $1 AND state IN ('queued', 'running', 'uncertain')
-      UNION ALL
-      SELECT 1 FROM manju_domain.asset_image_jobs
-      WHERE requested_by = $1 AND state IN ('queued', 'running', 'uncertain')
-    ) jobs`, [accountId],
+    SELECT count(*)::integer AS count FROM manju_domain.active_generation_slots WHERE requested_by = $1`, [accountId],
   )
-  if (active.count >= MAX_ACTIVE_PER_ACCOUNT) throw new HttpError(409, '待处理任务已达到上限。')
+  return Math.max(0, MAX_ACTIVE_PER_ACCOUNT - active.count)
+}
 
+export async function reserveGenerationUnits(client: PoolClient, accountId: string, units: number): Promise<void> {
+  if (!await availableGenerationSlots(client, accountId)) throw new HttpError(409, '待处理任务已达到上限。')
+  await holdGenerationUnits(client, accountId, units)
+}
+
+export async function holdGenerationUnits(client: PoolClient, accountId: string, units: number): Promise<void> {
   const reserve = await client.query(
     `UPDATE manju_domain.generation_budgets
         SET available_units = available_units - $2, held_units = held_units + $2

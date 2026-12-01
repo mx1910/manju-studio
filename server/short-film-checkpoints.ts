@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg'
 import { shortFilmCheckpointStages, type ShortFilmCheckpointStage } from '../shared/domain.ts'
+import { shortFilmRequiredAssetIds } from '../shared/short-film-assets.ts'
 import { maxGeneratedVideoBytes } from './generated-video.ts'
 import { HttpError } from './http.ts'
 import type { ProjectState } from './model/read-project.ts'
@@ -12,7 +13,7 @@ export async function ensureShortFilmCheckpointReady(
   confirmed: readonly ShortFilmCheckpointStage[],
 ): Promise<void> {
   if (!state.shortFilm?.confirmedAt) throw new HttpError(409, '请先确认短片需求。')
-  const { approvedScriptId, assetRequirements } = state
+  const { approvedScriptId } = state
   if (!approvedScriptId || state.versions.at(-1)?.id !== approvedScriptId) {
     throw new HttpError(409, '请先确认最新剧本版本。')
   }
@@ -25,9 +26,7 @@ export async function ensureShortFilmCheckpointReady(
 
   if (stage === 'asset-design' || stage === 'asset-images') {
     const activeAssets = new Map(state.assets.filter(asset => !asset.archivedAt).map(asset => [asset.id, asset]))
-    const requiredAssets = assetRequirements?.scriptVersionId === approvedScriptId
-      ? assetRequirements.items.map(requirement => activeAssets.get(requirement.existingAssetId ?? ''))
-      : undefined
+    const requiredAssets = shortFilmRequiredAssetIds(state)?.map(id => activeAssets.get(id ?? ''))
     if (!requiredAssets || requiredAssets.some(asset => !asset?.versions.length)) {
       throw new HttpError(409, '请先为正式剧本的每项所需资产准备设计稿。')
     }

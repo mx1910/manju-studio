@@ -24,6 +24,27 @@ const metadataLabels = /^(?:地点|场景地点|拍摄地点|场景|场次|时�
 const segmentLabel = /^([\p{L}\p{N}·・_][\p{L}\p{N}·・_.'’ \-]{0,23})[ \t]*(?:[（(]([^）)\r\n]*)[）)][ \t]*)?[：:]/u
 const narrationLabels = /^(?:旁白|画外音|解说|叙述|narrator|narration|voice[ -]?over|v\.?[ \t]*o\.?)$/iu
 const actionLabels = /^(?:动作|行动|场景动作|场景描述|画面|舞台指示|action|description|stage directions?)$/iu
+const cameraCue = /^(?:镜头(?:特写|切换|切至|转向|拉远|拉近|推进|平移|跟拍|定格|摇移|俯拍|仰拍|闪回)|特写|大特写|近景|中景|远景|全景|空镜|切至|画面切换)$/u
+const writingCue = /^(?<author>[\p{Script=Han}]{2,4}?)(?:在[^\s：:]{1,12})?(?:写下|写道|留言道)$/u
+const nonPersonSubject = /^(?:她|他|他们|她们|有人|上面|纸上|书上|日记|信上|纸条|镜头|画面)$/u
+
+// Older drafts can have a camera cue or an entire writing direction saved as a speaker.
+export function characterFromCue(label: string): string | undefined {
+  if (cameraCue.test(label)) return
+  const author = writingCue.exec(label)?.groups?.author
+  return author ? (nonPersonSubject.test(author) ? undefined : author) : label
+}
+
+export function explicitCharacters(text: string): Set<string> {
+  const names = new Set<string>()
+  for (const row of text.matchAll(characterMetadata)) {
+    for (const name of row[1].split(/[、，,；;／/]|\s+和\s+/u)) {
+      const character = name.replace(/[（(].*$/u, '').trim()
+      if (character) names.add(character)
+    }
+  }
+  return names
+}
 const additionalMetadataLabels = /^(?:剧名|片名|标题|作者|天气|title|author|weather|notes?)$/iu
 export const inlineShotHeader = /^镜头[ \t]*([0-9]{1,3})[ \t]*[（(][ \t]*([0-9]{1,3})[ \t]*秒[ \t]*[）)][ \t]*[：:][ \t]*/u
 
@@ -54,15 +75,11 @@ export function parseScenes(text: string): ScriptScene[] {
   return boundaries.map((boundary, index) => {
     const end = boundaries[index + 1]?.start ?? text.length
     const sceneText = text.slice(boundary.start, end)
-    const characters = new Set<string>()
-    for (const row of sceneText.matchAll(characterMetadata)) {
-      for (const name of row[1].split(/[、，,；;／/]|\s+和\s+/u)) {
-        const character = name.replace(/[（(].*$/u, '').trim()
-        if (character) characters.add(character)
-      }
-    }
+    const characters = explicitCharacters(sceneText)
     for (const row of sceneText.matchAll(/[^\r\n]+/gu)) {
-      const speaker = classifyScriptLine(row[0])?.speaker
+      const direction = segmentLabel.exec(row[0].trimStart())?.[1].trim()
+      const speaker = direction && writingCue.test(direction)
+        ? characterFromCue(direction) : classifyScriptLine(row[0])?.speaker
       if (speaker) characters.add(speaker)
     }
 
@@ -90,7 +107,7 @@ export function classifyScriptLine(line: string): Pick<ScriptSegment, 'kind' | '
 
   const name = label[1].trim()
   if (narrationLabels.test(name)) return { kind: 'narration' }
-  if (actionLabels.test(name)) return { kind: 'action' }
+  if (actionLabels.test(name) || cameraCue.test(name) || writingCue.test(name)) return { kind: 'action' }
   if (metadataLabels.test(name) || additionalMetadataLabels.test(name)) return null
   if (label[2]?.split(/[、，,；;]/u).some((qualifier) => narrationLabels.test(qualifier.trim()))) {
     return { kind: 'narration', speaker: name }

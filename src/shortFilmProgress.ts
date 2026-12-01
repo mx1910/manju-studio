@@ -1,4 +1,5 @@
 import type { CanvasProductionItem, FinalVideoPlan, Project } from '../shared/domain'
+import { shortFilmRequiredAssetIds } from '../shared/short-film-assets.ts'
 
 export interface ShortFilmStage {
   key: 'brief' | 'script' | 'asset-design' | 'asset-images' | 'storyboard' | 'keyframes' | 'videos' | 'export'
@@ -22,11 +23,8 @@ interface StageDefinition extends Omit<ShortFilmStage, 'status'> {
 
 export function deriveShortFilmProgress(project: Project, evidence: ProgressEvidence) {
   const script = project.versions.find(version => version.id === project.approvedScriptId)
-  const requirements = script && project.assetRequirements?.scriptVersionId === script.id
-    ? project.assetRequirements.items
-    : undefined
   const activeAssets = new Map(project.assets.filter(asset => !asset.archivedAt).map(asset => [asset.id, asset]))
-  const requiredAssets = requirements?.map(requirement => activeAssets.get(requirement.existingAssetId ?? ''))
+  const requiredAssets = shortFilmRequiredAssetIds(project)?.map(id => activeAssets.get(id ?? ''))
   const designedAssets = requiredAssets?.filter(asset => asset?.versions.length).length ?? 0
   const designComplete = requiredAssets !== undefined && designedAssets === requiredAssets.length
   const projectMedia = new Set(project.media.map(media => media.id))
@@ -64,12 +62,12 @@ export function deriveShortFilmProgress(project: Project, evidence: ProgressEvid
     {
       key: 'asset-design', label: '资产设计',
       description: requiredAssets ? `已建档 ${designedAssets} / ${requiredAssets.length} 项剧本资产。` : '从正式剧本提取角色和场景需求。',
-      complete: confirmed.includes('asset-design'), ready: designComplete,
+      complete: confirmed.includes('asset-design') && designComplete, ready: designComplete,
     },
     {
       key: 'asset-images', label: '资产参考图',
       description: requiredAssets ? `${approvedAssetImages} / ${requiredAssets.length} 项资产的正式版本已含参考图。` : '为角色、场景和道具准备一致的视觉参考。',
-      complete: confirmed.includes('asset-images'), ready: assetImagesComplete,
+      complete: confirmed.includes('asset-images') && assetImagesComplete, ready: assetImagesComplete,
     },
     {
       key: 'storyboard', label: '分镜脚本',
