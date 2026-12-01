@@ -95,7 +95,7 @@ async function lockRun(client: PoolClient, run: WorkflowRun) {
 
 export async function claimWorkflowStep(
   run: WorkflowRun,
-  extendedLease?: { step: string; seconds: number },
+  extendedLease?: { step?: string; steps?: string[]; seconds: number },
 ): Promise<StepClaim | null> {
   return transaction(async (client) => {
     await lockRun(client, run)
@@ -140,7 +140,8 @@ export async function claimWorkflowStep(
     }
     const number = (previous?.number ?? 0) + 1
     const token = randomUUID()
-    const leaseSeconds = extendedLease?.step === task.step_key ? extendedLease.seconds : 30
+    const leaseIsExtended = extendedLease?.step === task.step_key || extendedLease?.steps?.includes(task.step_key)
+    const leaseSeconds = leaseIsExtended && extendedLease ? extendedLease.seconds : 30
     await client.query(`
       INSERT INTO manju_domain.agent_attempts (project_id, run_id, task_id, number, state, lease_token, lease_expires_at)
       VALUES ($1, $2, $3, $4, 'running', $5, clock_timestamp() + make_interval(secs => $6))

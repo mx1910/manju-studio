@@ -186,28 +186,27 @@ function approveReference() {
     emit('projectChange', updated)
   })
 }
-
 async function showGeneratedVersion(id: string) {
   const current = selected.value?.id
   await props.refreshProject()
-  if (!current || selected.value?.id !== current) return
-  if (selected.value.versions.some(version => version.id === id)) {
+  if (current && selected.value?.id === current && selected.value.versions.some(version => version.id === id)) {
     assetId.value = current
     versionId.value = id
   }
 }
+
 </script>
 
 <template>
   <section class="film-assets" :aria-labelledby="headingId" :aria-busy="saving">
+    <FilmAssetBatch v-if="stage === 'asset-images' && !project.archivedAt" :view="batchView" :pending-units="pending?.expectedUnits"
+      :submitting="submitting" :busy="locked || editing || creating" :load-error="loadError" :action-error="actionError"
+      @submit="batch.submit" @refresh="batch.refresh" />
     <header class="assets-heading">
       <h3 :id="headingId">{{ stage === 'asset-design' ? '角色、场景与道具设计' : '角色、场景与道具图' }}</h3>
       <button v-if="stage === 'asset-design' && !creating && !editing && !project.archivedAt" class="button secondary" type="button"
         :disabled="locked" @click="creating = true"><Plus :size="15" aria-hidden="true" /> 添加本集资产</button>
     </header>
-    <FilmAssetBatch v-if="stage === 'asset-images' && !project.archivedAt" :view="batchView" :pending-units="pending?.expectedUnits"
-      :submitting="submitting" :busy="locked || editing || creating" :load-error="loadError" :action-error="actionError"
-      @submit="batch.submit" @refresh="batch.refresh" />
     <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
     <form v-if="creating" class="asset-edit" @submit.prevent="addAsset">
       <div class="asset-fields">

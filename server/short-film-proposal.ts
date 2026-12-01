@@ -4,10 +4,10 @@ import { z } from 'zod'
 import type { ScriptTextGeneration, ShortFilmBrief } from '../shared/domain.ts'
 import { shortFilmDuration, shortFilmStyleLimit, shortFilmSynopsisLimit } from '../shared/domain.ts'
 import { recordProjectEvent } from './audit.ts'
-import { transaction } from './db.ts'
+import { pool, transaction } from './db.ts'
 import { HttpError } from './http.ts'
 import { readShortFilmBrief } from './short-film.ts'
-import { requestTextCompletion, textModelActive, TextModelError } from './text-model.ts'
+import { combineTextGeneration, requestTextCompletion, textModelActive, TextModelError } from './text-model.ts'
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine(value => !/[\0\uD800-\uDFFF]/u.test(value))
 const proposalSchema = z.object({
@@ -32,33 +32,68 @@ async function ownedBrief(client: PoolClient, projectId: string, accountId: stri
   return { project, brief }
 }
 
-function sourceForProposal(brief: ShortFilmBrief) {
-  const { sourceText } = brief
-  if (sourceText.length <= 12_000) return sourceText
-  const beginning = sourceText.slice(0, 10_000).replace(/[\uD800-\uDBFF]$/u, '')
-  const ending = sourceText.slice(-2_000).replace(/^[\uDC00-\uDFFF]/u, '')
-  return beginning + '\n\n〔剧本中段省略〕\n\n' + ending
+const sectionLimit = 8_000
+const summaryLimit = 800
+
+function scriptSections(source: string) {
+  const sections: string[] = []
+  let start = 0
+  while (source.length - start > sectionLimit) {
+    let end = start + sectionLimit
+    // Prefer a line break near the limit and keep supplementary characters intact.
+    const lineEnd = source.lastIndexOf('\n', end - 1)
+    if (lineEnd >= end - 1000) end = lineEnd + 1
+    else if (/[\uD800-\uDBFF]/u.test(source[end - 1])) end--
+    sections.push(source.slice(start, end))
+    start = end
+  }
+  sections.push(source.slice(start))
+  return sections
 }
 
-async function requestProposal(brief: ShortFilmBrief, title: string, instruction?: string) {
+async function requestProposal(brief: ShortFilmBrief, title: string, instruction: string | undefined, renewLease: () => Promise<void>) {
+  const sections = scriptSections(brief.sourceText)
+  const summaries: string[] = []
+  const generations: ScriptTextGeneration[] = []
+  if (sections.length > 1) {
+    for (const [index, section] of sections.entries()) {
+      const summary = await requestTextCompletion([
+        { role: 'system', content: '从连续剧本的当前片段提取事实，保留人物关系、关键事件及因果、铺垫、转折、结局和原文明确的制作要求。若有修改要求，请保留相关线索。不要补写情节。按发生顺序写简洁的事实笔记，最多 800 个字符。' },
+        { role: 'user', content: JSON.stringify({ part: index + 1, parts: sections.length, section, instruction }) },
+      ])
+      if (summary.text.length > summaryLimit) throw new TextModelError(502, '文本模型返回的分段笔记过长，需求卡尚未保存。')
+      summaries.push(summary.text)
+      generations.push(summary.generation)
+      await renewLease()
+    }
+  }
   const response = await requestTextCompletion([
     {
       role: 'system',
-      content: '你是中文剧情短片制片。根据创意或剧本拟定一张可修改的创作需求卡，保留已有情节、人物和结局。有修改要求时在现有需求卡上处理。尊重用户明确写出的时长、画幅和画风，缺少偏好时参考当前设置。只输出 JSON 对象：title（短标题）、synopsis（完整梗概）、durationSeconds（15–180 的整数秒）、aspect（9:16、16:9 或 1:1）、visualStyle（简洁的中文画风）。不要写对白或分镜。',
+      content: [
+        '你是资深中文短片制片、故事编辑和视觉开发负责人。你的任务是把创作者的创意或剧本整理成可供编剧、资产设计和导演共同执行的短片需求卡。',
+        '先完整理解输入中的人物、关系、因果、关键物件、情绪方向和结局。剧本输入按原稿对待，完整保留全部重要事件与结局。创意输入保留核心创意后发展出清晰、具体、有辨识度的故事方向，不套用现成套路。',
+        '梗概要交代主角是谁、此刻想达成什么、阻力如何升级、关键选择怎样改变局面，以及结尾产生什么具体结果。按事件因果写成连贯故事，不写宣传口号、主题空话或分场剧本。',
+        '检查人物行动是否有动机，冲突是否来自人物与处境，结局是否由前面的选择和线索推出。悬疑、反转或情感回收需要具体铺垫，题材不需要时不要强行添加。',
+        '根据用户原文确定需求卡中的时长、画幅和视觉风格。用户明确指定的设置优先保留；缺失项才参考当前填写值。视觉风格写出具体媒介、色彩、线条或材质和光线特征，避免只写“高级”“电影感”之类空泛词。',
+        instruction ? '本次包含创作者的定向修改要求。以当前需求卡和原始输入为基线，只调整要求涉及的内容，并确保其它人物、事件、结局和已确认设置一致。' : '',
+        '只输出一个符合 JSON 语法的对象，包含 title（120 字以内）、synopsis（完整故事梗概）、durationSeconds（15 至 180 的整数秒）、aspect（9:16、16:9 或 1:1）、visualStyle（具体的中文视觉风格描述）。',
+        'synopsis 字段必须足以让编剧理解完整因果、高潮选择和结尾，不要缩成一句话。不要在 JSON 外输出解释，不要写对白、分镜或制作建议。',
+      ].filter(Boolean).join('\n'),
     },
     {
       role: 'user',
       content: JSON.stringify({
         current: { title, synopsis: brief.synopsis, durationSeconds: brief.durationSeconds, aspect: brief.aspect, visualStyle: brief.visualStyle },
         inputType: brief.sourceMode === 'idea' ? '创意' : '剧本',
-        input: sourceForProposal(brief),
+        ...(summaries.length ? { orderedScriptNotes: summaries } : { input: brief.sourceText }),
         ...(instruction ? { instruction } : {}),
       }),
     },
   ])
   try {
     const body = response.text.replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/iu, '$1')
-    return { proposal: proposalSchema.parse(JSON.parse(body)), generation: response.generation }
+    return { proposal: proposalSchema.parse(JSON.parse(body)), generation: combineTextGeneration(response.generation, generations) }
   } catch {
     throw new TextModelError(502, '文本模型没有返回有效的短片需求。当前填写的内容已保留，可以重新生成。')
   }
@@ -112,7 +147,17 @@ export async function proposeShortFilm(projectId: string, accountId: string, rev
 
   const scope = [projectId, requestId, lease]
   try {
-    const { proposal, generation } = await requestProposal(prepared.brief, prepared.title, rewrite)
+    const { proposal, generation } = await requestProposal(prepared.brief, prepared.title, rewrite, async () => {
+      const { rowCount } = await pool.query(`
+        UPDATE manju_domain.short_film_proposals AS proposal
+        SET lease_until = clock_timestamp() + interval '35 seconds'
+        FROM public.projects AS project
+        WHERE proposal.project_id = $1 AND proposal.request_id = $2 AND proposal.lease_token = $3
+          AND proposal.state = 'running' AND proposal.lease_until > clock_timestamp()
+          AND project.id = proposal.project_id AND project.revision = proposal.input_revision AND project.archived_at IS NULL
+      `, scope)
+      if (!rowCount) throw new HttpError(409, '本次生成已过期或需求已修改，请刷新后重试。')
+    })
     await transaction(async client => {
       const { project, brief } = await ownedBrief(client, projectId, accountId)
       if (project.archived_at || brief.confirmedAt || project.revision !== revision) {

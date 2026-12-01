@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { AssetImageBatchItem, AssetImageBatchView } from '../shared/asset-image-batch.ts'
 import type { Asset, AssetImageJob, User } from '../shared/domain.ts'
 import { shortFilmRequiredAssetIds } from '../shared/short-film-assets.ts'
-import { assetVersion, insertAssetImageJob, makeQuote } from './asset-image-jobs.ts'
+import { assetVersion, insertAssetImageJob, makeQuote, matchesPendingAssetImagePlan } from './asset-image-jobs.ts'
 import { canonicalJson } from './canonical-json.ts'
 import { transaction } from './db.ts'
 import { availableGenerationSlots, holdGenerationUnits, lockGenerationBudget } from './generation-jobs.ts'
@@ -118,14 +118,16 @@ async function readPlan(client: PoolClient, scope: Scope, state: ProjectState, v
       continue
     }
     const assetScope = { ...scope, assetId: asset.id }
-    const plan = makeQuote(assetScope, latest.id, await assetVersion(client, assetScope, latest.id))
+    const version = await assetVersion(client, assetScope, latest.id)
+    const plan = makeQuote(assetScope, latest.id, version)
     if (plan) {
       plans.set(asset.id, plan)
       modelName = plan.quote.modelName
     }
     if (pending) {
       item.jobId = job.id
-      if (!job.context_hash && job.base_version_id === latest.id && plan?.quote.planHash === job.snapshot_sha256) {
+      if (!job.context_hash && job.base_version_id === latest.id && plan
+        && matchesPendingAssetImagePlan(assetScope, version, plan, job.snapshot_sha256)) {
         item.state = 'adopt'
         item.detail = job.state === 'uncertain' ? '已有任务待核对，本次不会重新生成。' : '已有任务，继续使用原来的额度预留。'
       } else {

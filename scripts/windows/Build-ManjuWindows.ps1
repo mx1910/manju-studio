@@ -46,12 +46,19 @@ try {
     if ($VisualCppRuntimeDirectory) { $runtimeOptions.VisualCppRuntimeDirectory = $VisualCppRuntimeDirectory }
     & (Join-Path $PSScriptRoot 'Stage-ManjuRuntime.ps1') @runtimeOptions
 
+    $versionSource = Join-Path $temp 'ProductVersion.cs'
+    [IO.File]::WriteAllLines($versionSource, @(
+        'using System.Reflection;',
+        ('[assembly: AssemblyVersion("{0}.0")]' -f $version),
+        ('[assembly: AssemblyFileVersion("{0}.0")]' -f $version),
+        ('[assembly: AssemblyInformationalVersion("{0}")]' -f $version)
+    ))
     $common = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/win32manifest:$manifest")
     $launcher = Join-Path $stage 'ManjuStudio.exe'
-    $launcherOptions = $common + @("/out:$launcher", (Join-Path $PSScriptRoot 'ManjuStudioLauncher.cs'))
+    $launcherOptions = $common + @("/out:$launcher")
     if (-not $WithoutModelTestSettings) { $launcherOptions += '/define:MANJU_MODEL_TEST_SETTINGS' }
-    Invoke-Checked $compiler $launcherOptions
+    Invoke-Checked $compiler ($launcherOptions + @($versionSource, (Join-Path $PSScriptRoot 'ManjuStudioLauncher.cs')))
 
     $zip = Join-Path $temp 'payload.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
@@ -60,7 +67,7 @@ try {
     [IO.File]::WriteAllText($hashFile, $hash, [Text.Encoding]::ASCII)
     Invoke-Checked $compiler ($common + @('/r:System.IO.Compression.dll',
         "/resource:$zip,ManjuStudio.Payload.zip", "/resource:$hashFile,ManjuStudio.Payload.sha256",
-        "/out:$publishTemp", (Join-Path $PSScriptRoot 'ManjuStudioSetup.cs')))
+        "/out:$publishTemp", $versionSource, (Join-Path $PSScriptRoot 'ManjuStudioSetup.cs')))
 
     if ([IO.File]::Exists($finalPath)) { [IO.File]::Replace($publishTemp, $finalPath, [NullString]::Value) }
     else { [IO.File]::Move($publishTemp, $finalPath) }

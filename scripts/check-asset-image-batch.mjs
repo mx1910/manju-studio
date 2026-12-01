@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout as wait } from 'node:timers/promises'
-import pg from 'pg'
 import { deriveShortFilmProgress } from '../src/shortFilmProgress.ts'
 
 const origin = URL.parse(process.argv[2] ?? '')
@@ -13,9 +12,38 @@ assert(origin?.protocol === 'http:' && origin.hostname === '127.0.0.1' && origin
 assert(model?.protocol === 'http:' && model.hostname === '127.0.0.1' && model.port && model.pathname === '/v1')
 assert(database?.hostname === '127.0.0.1' && database.port && /^\/manju_acceptance_[a-f0-9]{32}$/u.test(database.pathname))
 assert.equal(process.env.MANJU_IMAGE_MODEL, 'asset-image-fixture')
+const { pool: db, transaction } = await import('../server/db.ts')
+const { hashAssetImagePlan, insertAssetImageJob, matchesPendingAssetImagePlan, makeQuote, assetVersion } = await import('../server/asset-image-jobs.ts')
+const { lockGenerationBudget, reserveGenerationUnits } = await import('../server/generation-jobs.ts')
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XJObUwAAAABJRU5ErkJggg==', 'base64')
 const calls = []
 const allowImages = Promise.withResolvers()
+let legacyPrompt
+function checkNewPrompt(prompt) {
+  const name = /^资产名称：(.+)$/mu.exec(prompt)?.[1]
+  assert(name)
+  assert(prompt.length > 750, `The ${name} prompt must contain actionable visual direction.`)
+  assert.match(prompt, /资产设定：/u)
+  assert.match(prompt, /构图要求：/u)
+  assert.match(prompt, /项目统一视觉风格：/u)
+  assert.match(prompt, /不出现任何可读文字/u)
+  if (name === '阿岚') {
+    assert.match(prompt, /角色定妆设定图/u)
+    assert.match(prompt, /从头到脚完整入画/u)
+    assert.match(prompt, /年龄感/u)
+  }
+  if (name === '旧车站' || name === '码头' || name === '夜市' || name === '旧邮局') {
+    assert.match(prompt, /环境概念图/u)
+    assert.match(prompt, /前景、中景、背景/u)
+    assert.match(prompt, /不出现人物/u)
+  }
+  if (name === '黄铜口哨' || name === '玻璃罗盘') {
+    assert.match(prompt, /单件道具设定图/u)
+    assert.match(prompt, /三分之四视角/u)
+    assert.match(prompt, /形状、尺寸比例、构造、材质/u)
+  }
+  return name
+}
 const provider = createServer(async (req, res) => {
   if (req.method !== 'POST' || req.url !== '/v1/images/generations' || req.headers.authorization !== 'Bearer film-regression-fixture') {
     res.writeHead(404).end()
@@ -25,8 +53,7 @@ const provider = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk)
   const body = JSON.parse(Buffer.concat(chunks).toString())
   assert.equal(body.model, 'asset-image-fixture')
-  const name = /^名称：(.+)$/mu.exec(body.prompt)?.[1]
-  assert(name)
+  const name = legacyPrompt && body.prompt === legacyPrompt ? '码头' : checkNewPrompt(body.prompt)
   calls.push(name)
   await allowImages.promise
   if (name === '夜市' && calls.filter(value => value === name).length === 1) {
@@ -70,11 +97,9 @@ async function poll(read, matches, message) {
   assert.fail(message + ' ' + JSON.stringify(value))
 }
 
-const db = new pg.Client({ connectionString: database.href })
 provider.listen(Number(model.port), model.hostname)
 await once(provider, 'listening')
 try {
-  await db.connect()
   const owner = await register('批量资产验收')
   const outsider = await register('其他账号')
   const send = async (path, status, body, method) => (await api(owner.cookie, path, status, body, method)).data
@@ -143,11 +168,36 @@ try {
     versionId: singleQuote.versionId, planHash: singleQuote.planHash, expectedUnits: singleQuote.estimatedUnits, requestId: randomUUID(),
   })
   await poll(async () => calls.length, count => count === 1, 'Single image was not submitted')
+  const dock = asset('码头')
+  const dockVersion = dock.versions.at(-1)
+  const dockScope = { projectId: created.id, accountId: owner.id, assetId: dock.id }
+  // Frozen request from the previous release, submitted while this account still had four units.
+  legacyPrompt = [
+    '生成一张独立的影视制作参考图。无水印、无文字。 场景参考图。以全景展示空间布局、主要物件与光线。',
+    '名称：码头', `资产描述：${dockVersion.description}`, '视觉风格：水彩',
+  ].join('\n')
+  const legacyJob = await transaction(async client => {
+    const version = await assetVersion(client, dockScope, dockVersion.id)
+    const current = makeQuote(dockScope, dockVersion.id, version)
+    const snapshot = { prompt: legacyPrompt, aspect: '16:9', modelId: 'asset-image-fixture' }
+    const digest = (image, units, id = dockVersion.id) => hashAssetImagePlan(created.id, dock.id, id, image, units)
+    const planHash = digest(snapshot, 1)
+    assert.notEqual(current.quote.planHash, planHash)
+    for (const incompatible of [
+      digest(snapshot, 2), digest(snapshot, 1, randomUUID()), digest({ ...snapshot, modelId: 'other-model' }, 1),
+      digest({ ...snapshot, aspect: '1:1' }, 1), digest({ ...snapshot, prompt: legacyPrompt + '其他画风' }, 1),
+    ]) assert.equal(matchesPendingAssetImagePlan(dockScope, version, current, incompatible), false)
+    await lockGenerationBudget(client, owner.id)
+    await reserveGenerationUnits(client, owner.id, 1)
+    return insertAssetImageJob(client, dockScope, dockVersion.id, randomUUID(), { snapshot, quote: { ...current.quote, planHash } })
+  })
   const quoted = await quote()
   assert.equal(states(quoted)['阿岚'], 'adopt')
   assert.equal(quoted.items.find(row => row.name === '阿岚').jobId, pending.id)
-  assert.equal(quoted.estimatedUnits, 4)
-  assert.equal(quoted.availableUnits, '4')
+  assert.equal(states(quoted)['码头'], 'adopt')
+  assert.equal(quoted.items.find(row => row.name === '码头').jobId, legacyJob.id)
+  assert.equal(quoted.estimatedUnits, 3)
+  assert.equal(quoted.availableUnits, '3')
   await send(batchPath, 409, input(fresh))
   const submission = input(quoted)
   await Promise.all([send(batchPath, 202, submission), send(batchPath, 202, submission)])

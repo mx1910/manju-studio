@@ -27,7 +27,7 @@ import type { FilmRevision } from './shortFilmRevision'
 import { ApiError, api, json } from './api'
 import type {
   AddAssetInput, AddScriptInput, AssetReferenceUpgradeInput, AssetVersionInput, AssetVersionReference, CreateShotInput,
-  ManifestCompileInput, ScriptMode, ShortFilmCheckpointStage, ShotOrderInput, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
+  ManifestCompileInput, ScriptMode, ShortFilmBriefInput, ShortFilmCheckpointStage, ShotOrderInput, StoryEventInput, StorySnapshot, StorySnapshotInput, UpdateShotInput,
 } from '../shared/domain'
 
 const { user, projects, archivedProjects, project, page, activeTextModel, desktopModelSettings, busy, loading, error, notice, init, authenticate, signOut, updateProfile,
@@ -167,6 +167,11 @@ const prepareFilmAssets = () => {
   if (versionId) return mutate('/short-film/assets', json('POST', { versionId }), '已准备资产草案，可以核对并修改。', { refreshOnFailure: true })
 }
 const createShots = () => post('/shots/from-script', { versionId: project.value?.approvedScriptId ?? undefined }, '分镜草案已更新。')
+async function confirmFilmBrief(input: ShortFilmBriefInput) {
+  await saveShortFilm(input)
+  return !error.value
+}
+
 async function approveFilmScript(versionId: string) {
   const projectId = project.value?.id
   await approveScript(versionId)
@@ -260,8 +265,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
     </WorkspaceRail>
 
     <main class="workspace-main">
-      <div v-if="error || notice" class="messages">
-        <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
+      <div v-if="notice || (error && page !== 'short-film')" class="messages">
+        <p v-if="error && page !== 'short-film'" class="feedback error" role="alert">{{ error }}</p>
         <p v-if="notice" class="feedback success" role="status">{{ notice }}</p>
       </div>
       <WorkspaceHome v-if="page === 'home'" v-model="homeDraft" :projects="projects" :busy="busy" :show-advanced="showAdvancedEntry"
@@ -310,7 +315,8 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
         <ShortFilmStudio v-if="page === 'short-film' && project.shortFilm" :key="project.id" :project="project" :busy="busy"
           :text-model="activeTextModel" :model-settings="desktopModelSettings" :propose-brief="proposeFilm" :refresh-project="refreshProject"
           @settings="navigateTo('model-settings')" @project-change="adoptProject"
-          @save="saveShortFilm" @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="createShots"
+          :save-brief="confirmFilmBrief" :error="error"
+          @resume="resumeShortFilm" @prepare-assets="prepareFilmAssets" @create-shots="createShots"
           @checkpoint="confirmFilmCheckpoint" @apply-revision="applyFilmRevision" @upload-reference="uploadFilmReference"
           @remove-reference="mutate('/short-film/reference', { method: 'DELETE' }, '已从需求卡移除参考图。')"
           @approve="approveFilmScript" @revise="addScriptVersion" />

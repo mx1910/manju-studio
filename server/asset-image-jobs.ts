@@ -56,12 +56,48 @@ type JobRow = {
 
 const jobColumns = `id, project_id, asset_id, base_version_id, requested_by, snapshot_sha256, state, reserved_units,
   actual_units, created_at, failure_code, result_version_id`
-const assetInstructions: Record<AssetType, string> = {
-  character: '角色设定图。完整展示角色的外观、体型与识别特征，背景简洁。',
-  location: '场景参考图。以全景展示空间布局、主要物件与光线。',
-  look: '造型设定图。清楚展示全套服装、发型、配饰和装备，背景简洁。',
-  prop: '道具设定图。清楚展示道具轮廓、材质和关键细节，背景简洁。',
-  style: '视觉风格参考图。突出材质、色彩、线条和光影。',
+const assetInstructions: Record<AssetType, string[]> = {
+  character: [
+    '将画面制作成角色定妆设定图。只出现这一个角色，从头到脚完整入画，面部、双手、鞋履和关键服装细节均清晰可辨。',
+    '角色自然站立或采用描述中有明确依据的姿势，身体正面或轻微四分之三朝向镜头。头部比例、肩胯关系、四肢长度、手指和脚部结构正确，体态符合年龄与职业。',
+    '清楚呈现五官轮廓、肤色、年龄感、发际线、发型、眉眼、标志性表情和可辨认的识别特征。脸部有真实层次，避免过度磨皮、夸张妆容或不符合设定的表情。',
+    '完整表达服装的外轮廓、穿着层次、领口与袖口结构、闭合方式、鞋履、材质、主要颜色和使用痕迹。配饰的位置与佩戴方式合理，不遮住脸部和关键服装。',
+    '保留角色描述与档案中的身形、发型、肤色、服装、饰品、伤痕和身份线索。没有资料支持的内容保持克制，不擅自增加制服、武器、文字、徽记或显著装饰。',
+    '使用简洁、低干扰的背景和均匀柔和的设定图光线，让面部、角色轮廓、布料和材质清楚。光线有柔和的体积和自然阴影，背景不遮挡人物，不添加其他人物或叙事场景。',
+    '把最重要的识别特征放在视觉焦点，保留头顶、手部、衣摆和鞋底的完整边界。保持角色能被后续分镜稳定复现。',
+  ],
+  location: [
+    '将画面制作成可供多场戏复用的环境概念图，以完整广角空间为主体，明确呈现前景、中景、背景和可通行区域。',
+    '按照场景描述安排建筑结构、出入口、窗户、通道、家具和固定物件的位置。空间关系必须清晰，主要地标易于辨认，透视和尺度可信。',
+    '让空间具备可拍摄的行动路径和明确的视线方向。交代可供人物进入、停留、躲避或交换物件的区域，前后景层次支持镜头调度，避免无用途的杂物堵塞通道。',
+    '按设定表现时间、天气、主光方向、光源、明暗层次和空气质感。让光线能够说明主要空间的深度与焦点，氛围服务故事地点，细节丰富但不拥挤。',
+    '建筑材料、地面状态、墙面痕迹、固定陈设和环境使用痕迹应符合地点年代与功能。场景中必须保持可辨认的固定参照物，便于同一地点跨镜头维持空间连续性。',
+    '除描述明确要求外不出现人物、文字、招牌、标识或水印。避免把多个地点拼成拼贴画，也不要裁掉用于辨认空间的关键结构。',
+  ],
+  look: [
+    '将画面制作成可用于造型连续性的全身服装设定图。清楚展示从发型到鞋履的完整造型、服装层次、配饰和装备。',
+    '主体完整入画，服装正面结构与轮廓一眼可读。布料、皮革、金属等材质按描述呈现，褶皱、扣件、缝线和使用痕迹真实且尺度合理。',
+    '严格保留对应角色、时代、职业和场景要求。各件单品穿戴关系合理，不重复、不悬浮，不以姿势或道具遮住关键设计。',
+    '清楚表现肩线、腰线、衣长、袖长、裤型或裙型、鞋履轮廓、缝线、扣件、口袋和面料厚度。让服装结构符合动作与重力，材质纹理和磨损程度服从描述。',
+    '使用自然站姿呈现版型与比例，头、手、衣摆和脚部留在画面内。配饰数量与位置准确，互相不遮挡，必要时让小型配件靠近身体保持可读。',
+    '采用简洁的中性设定图背景和柔和光线。除造型说明明确要求外，不加入其他人物、替换服装、文字、品牌标志或水印。',
+  ],
+  prop: [
+    '将画面制作成单件道具设定图，只呈现一个主要物件，采用能同时看清轮廓与关键结构的三分之四视角。',
+    '准确表现物件的形状、尺寸比例、构造、材质、颜色、磨损、污渍、开合状态和独特识别细节。物件边缘清晰，重要部分不被手、包装或其他物品遮挡。',
+    '展示结构如何组合、使用部位在哪里、各部分如何连接。金属、木材、布料、玻璃、纸张等材质要有各自可信的反光、粗糙度、透明度、厚度和边缘处理。',
+    '物件尺寸和镜头透视保持可信。若描述涉及破损、污迹、折痕、刻痕或旧化，清楚定位并控制程度，确保识别轮廓不被这些效果淹没。',
+    '遵守描述中的时代、用途和角色关系。没有资料支持时不添加标记、铭文、品牌、配件或第二件相同物品。',
+    '使用简洁、低干扰的背景和清晰的设定图光线，确保材质与表面状态可辨。不要制作商品海报、包装广告、拼贴或带文字的信息图。',
+  ],
+  style: [
+    '将画面制作成一张统一的视觉风格样片，用一个完整连贯的画面表现本项目的材质、色彩、线条、光影和细节密度。',
+    '所有视觉特征都服从指定画风。构图有明确主体和空间层次，配色有主色、辅助色与明暗关系，笔触和材质细节保持一致。',
+    '让主体、背景、阴影和高光使用同一套艺术语言。说明重点由边缘硬度、色彩对比、局部细节和留白共同建立，不让背景喧宾夺主。',
+    '材质呈现应服务题材和情绪。保留清楚的空间深度和可复用的构图特征，同时避免多个不同媒介或相互冲突的渲染方式。',
+    '避免风格拼盘、多个画格、样式对比表、边框和排版文字。画面要能作为后续角色、场景和道具的统一风格基准。',
+    '不生成标题、字幕、标签、签名、品牌标志或水印。',
+  ],
 }
 const profileLabels: Record<string, string> = {
   appearance: '外观', physique: '体型', identifyingFeatures: '识别特征',
@@ -69,6 +105,66 @@ const profileLabels: Record<string, string> = {
   clothing: '服装', makeup: '妆容', hair: '发型', accessories: '配饰', equipment: '装备',
   shape: '外形', scale: '尺寸比例', state: '使用状态',
   palette: '色彩', linework: '线条', realism: '写实程度', conventions: '风格规范',
+}
+const assetTypeLabels: Record<AssetType, string> = {
+  character: '角色', look: '外观造型', location: '场景', prop: '道具', style: '画风',
+}
+
+type AssetImagePromptContext = Pick<QuoteContext, 'kind' | 'name' | 'description' | 'details' | 'visual_style'>
+
+function assetProfileLines(version: AssetImagePromptContext): string[] {
+  return Object.entries(profileLabels).flatMap(([field, label]) => {
+    const value = version.details?.[field]
+    return typeof value === 'string' && value.trim() ? [`${label}：${value.trim()}`] : []
+  })
+}
+
+export function buildAssetImagePrompt(version: AssetImagePromptContext): string {
+  const style = version.visual_style?.trim()
+  const styleGuidance = style
+    ? `${style}。准确执行媒介质感、线条处理、色彩关系、光线和细节密度。资产内容优先服从资产设定，视觉风格用于统一呈现方式。`
+    : '采用与题材相符、细节完整且易于后续制作保持一致的影视概念设计风格。'
+  const formatGuidance = version.kind === 'location'
+    ? '画幅 16:9 横向构图，保留足够环境空间。'
+    : '画幅 1:1 方形构图，主体完整并留有安全边距。'
+  return [
+    '任务：为已确认的漫剧项目生成一张正式资产参考设定图，供后续分镜和画面生成重复引用。输出高质量、单一、完整的静态图像。',
+    '这张图是连续性资产基准。名称和描述中的固定特征必须清楚、稳定、可重复识别，设计完整度优先于装饰数量。',
+    `资产类型：${assetTypeLabels[version.kind]}`,
+    `资产名称：${version.name.trim()}`,
+    `资产设定：${version.description.trim()}`,
+    ...assetProfileLines(version),
+    `项目统一视觉风格：${styleGuidance}`,
+    `构图要求：${formatGuidance}`,
+    ...assetInstructions[version.kind],
+    '全图保持一个清晰主体、稳定透视、正确解剖与可信材质。重要识别特征需清楚呈现，画面内没有互相矛盾的版本、重复主体或意外裁切。',
+    '细节层次要能支持后续镜头复现。保持轮廓、颜色分区、材质反应和关键标记一致，避免以无关背景效果降低资产辨识度。',
+    '画面中不出现任何可读文字、字幕、字母、数字、签名、标志、水印、边框、界面元素或分格排版。',
+  ].join('\n\n')
+}
+
+const legacyAssetInstructions: Record<AssetType, string> = {
+  character: '角色设定图。完整展示角色的外观、体型与识别特征，背景简洁。',
+  location: '场景参考图。以全景展示空间布局、主要物件与光线。',
+  look: '造型设定图。清楚展示全套服装、发型、配饰和装备，背景简洁。',
+  prop: '道具设定图。清楚展示道具轮廓、材质和关键细节，背景简洁。',
+  style: '视觉风格参考图。突出材质、色彩、线条和光影。',
+}
+
+type AssetImagePlan = { quote: AssetImageQuote; snapshot: AssetImageSnapshot }
+
+export function matchesPendingAssetImagePlan(scope: Scope, version: QuoteContext, plan: AssetImagePlan, hash: string): boolean {
+  if (hash === plan.quote.planHash) return true
+  // Jobs created before 0.5.0 store this exact prompt. Only its template may differ.
+  const prompt = [
+    `生成一张独立的影视制作参考图。无水印、无文字。 ${legacyAssetInstructions[version.kind]}`,
+    `名称：${version.name}`,
+    `资产描述：${version.description.trim()}`,
+    ...assetProfileLines(version),
+    version.visual_style && `视觉风格：${version.visual_style}`,
+  ].filter(Boolean).join('\n')
+  return hash === hashAssetImagePlan(scope.projectId, scope.assetId, plan.quote.versionId,
+    { ...plan.snapshot, prompt }, plan.quote.estimatedUnits)
 }
 
 export function hashAssetImagePlan(
@@ -120,7 +216,7 @@ export async function assetVersion(client: PoolClient, scope: Scope, versionId: 
   return version
 }
 
-export function makeQuote(scope: Scope, versionId: string, version: QuoteContext): { quote: AssetImageQuote; snapshot: AssetImageSnapshot } | null {
+export function makeQuote(scope: Scope, versionId: string, version: QuoteContext): AssetImagePlan | null {
   if (version.archived_at || version.reference_count >= MAX_ASSET_REFERENCES || !version.description.trim()) return null
   const aspect = version.kind === 'location' ? '16:9' : '1:1'
   const config = imageModelConfig
@@ -128,17 +224,7 @@ export function makeQuote(scope: Scope, versionId: string, version: QuoteContext
   const model = imageModelOptions({ aspect, references: [] })
     .find(({ providerId, modelId }) => providerId === config.providerId && modelId === config.modelId)
   if (!model?.estimatedUnits) return null
-  const details = Object.entries(profileLabels).flatMap(([field, label]) => {
-    const value = version.details?.[field]
-    return typeof value === 'string' && value.trim() ? [`${label}：${value.trim()}`] : []
-  })
-  const prompt = [
-    `生成一张独立的影视制作参考图。无水印、无文字。 ${assetInstructions[version.kind]}`,
-    `名称：${version.name}`,
-    `资产描述：${version.description.trim()}`,
-    ...details,
-    version.visual_style && `视觉风格：${version.visual_style}`,
-  ].filter(Boolean).join('\n')
+  const prompt = buildAssetImagePrompt(version)
   const parsed = assetImageSnapshotSchema.safeParse({ prompt, aspect, modelId: model.modelId })
   if (!parsed.success) return null
   const snapshot = parsed.data

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowRight } from '@lucide/vue'
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, shallowRef, watch } from 'vue'
 import type { AssetVersionReference, FinalVideoPlan, Project, ShortFilmBriefInput, ShortFilmCheckpointStage } from '../../shared/domain'
 import { deriveShortFilmProgress, type ShortFilmStage } from '../shortFilmProgress'
 import type { FilmRevision, FilmRevisionTarget } from '../shortFilmRevision'
@@ -9,6 +9,8 @@ import FilmAssetsStage from './shortfilm/FilmAssetsStage.vue'
 import FilmBriefStage from './shortfilm/FilmBriefStage.vue'
 import FilmRevisionComposer from './shortfilm/FilmRevisionComposer.vue'
 import FilmShotsStage from './shortfilm/FilmShotsStage.vue'
+import FilmTimelineStep from './shortfilm/FilmTimelineStep.vue'
+import FilmStageRecap from './shortfilm/FilmStageRecap.vue'
 import ProjectFinalVideo from './ProjectFinalVideo.vue'
 import ShortFilmProgress from './ShortFilmProgress.vue'
 import ScriptDraftReview from './ScriptDraftReview.vue'
@@ -16,13 +18,14 @@ import ScriptDraftReview from './ScriptDraftReview.vue'
 const props = defineProps<{
   project: Project
   busy: boolean
+  error: string
   textModel?: string
   modelSettings: boolean
+  saveBrief: (input: ShortFilmBriefInput) => Promise<boolean>
   proposeBrief: (instruction?: string) => Promise<void>
   refreshProject: () => Promise<void>
 }>()
 const emit = defineEmits<{
-  save: [input: ShortFilmBriefInput]
   resume: []
   prepareAssets: []
   createShots: []
@@ -37,7 +40,6 @@ const emit = defineEmits<{
 }>()
 const { production, productionError, refreshProduction } = useCanvasProduction(() => props.project, true)
 const viewed = shallowRef<ShortFilmStage['key']>()
-const heading = useTemplateRef<HTMLHeadingElement>('stepHeading')
 const finalVideoPlan = shallowRef<FinalVideoPlan>()
 const exportedPlanHash = shallowRef<string>()
 watch(() => JSON.stringify(props.project.shotRevisionIds), () => {
@@ -59,7 +61,7 @@ const progress = computed(() => deriveShortFilmProgress(props.project, {
 }))
 const current = computed(() => progress.value.current ?? progress.value.stages.at(-1)!)
 const active = computed(() => progress.value.stages.find(stage => stage.key === viewed.value && stage.status !== 'pending') ?? current.value)
-const activeIndex = computed(() => progress.value.stages.indexOf(active.value) + 1)
+const visibleStages = computed(() => progress.value.stages.filter(stage => stage.status !== 'pending'))
 const checkpoint = computed<ShortFilmCheckpointStage | undefined>(() => {
   const key = active.value.key
   if (key !== 'brief' && key !== 'script' && key !== 'export') return key
@@ -93,16 +95,25 @@ watch(() => active.value.key, async () => {
   scriptEditing.value = false
   panelBusy.value = false
   await nextTick()
-  heading.value?.focus()
+  jumpTo(active.value.key)
 }, { flush: 'pre' })
+
+function jumpTo(key: ShortFilmStage['key']) {
+  const heading = document.getElementById(`film-heading-${key}`)
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView({ block: 'start' })
+}
+
+onMounted(() => {
+  if (current.value.key !== 'brief') jumpTo(current.value.key)
+})
 
 function viewStage(key: ShortFilmStage['key']) {
   if (!changing.value) viewed.value = key === current.value.key ? undefined : key
 }
 
-function saveBrief(input: ShortFilmBriefInput) {
-  if (input.confirm) viewed.value = undefined
-  emit('save', input)
+async function submitBrief(input: ShortFilmBriefInput) {
+  if (await props.saveBrief(input) && input.confirm) viewed.value = undefined
 }
 
 function approve(versionId: string) {
@@ -119,70 +130,64 @@ function advance() {
 
 <template>
   <div v-if="brief" class="film-workspace">
-    <ShortFilmProgress :stages="progress.stages" :active-key="active.key" :busy="changing" @stage="viewStage" />
+    <ShortFilmProgress :stages="progress.stages" :active-key="current.key" @stage="jumpTo" />
     <p v-if="productionError" class="feedback error" role="alert">{{ productionError }}
       <button class="button secondary" type="button" :disabled="locked" @click="refreshProduction">重试</button>
     </p>
-    <section class="film-step" aria-labelledby="current-film-step" :aria-busy="locked || panelBusy">
-      <header class="film-step-header">
-        <div>
-          <span class="step-count">第 {{ activeIndex }} / {{ progress.stages.length }} 步</span>
-          <h2 id="current-film-step" ref="stepHeading" tabindex="-1">{{ active.label }}</h2>
+    <FilmTimelineStep v-for="stage in visibleStages" :key="stage.key" :stage="stage" :number="progress.stages.indexOf(stage) + 1"
+      :editing="stage.key === active.key" :current="stage.key === current.key" :busy="locked || panelBusy"
+      :navigation-locked="changing" @open="viewStage(stage.key)" @resume="viewStage(current.key)">
+      <FilmStageRecap v-if="stage.key !== active.key" :stage="stage" :project="project" :production="production" />
+      <template v-else>
+        <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
+        <p v-if="active.key !== 'brief'" class="film-step-description muted">{{ active.description }}</p>
+
+        <FilmBriefStage v-if="active.key === 'brief'" :project="project" :busy="locked"
+          @save="submitBrief" @dirty="briefDirty = $event" @upload-reference="emit('uploadReference', $event)" @remove-reference="emit('removeReference')" />
+
+        <template v-else-if="active.key === 'script'">
+          <ScriptDraftReview v-if="project.versions.length" :project="project" :busy="locked" confirm-label="确认并继续"
+            @approve="approve" @revise="emit('revise', $event)" @editing="scriptEditing = $event" />
+          <button v-else class="button primary film-step-action" type="button" :disabled="locked" @click="emit('resume')">
+            {{ busy ? '正在准备…' : brief.sourceMode === 'import' ? '继续导入剧本' : '生成剧本草案' }}
+          </button>
+        </template>
+
+        <template v-else-if="active.key === 'asset-design' || active.key === 'asset-images'">
+          <button v-if="active.key === 'asset-design' && !active.ready" class="button primary film-step-action" type="button"
+            :disabled="locked" @click="emit('prepareAssets')">{{ busy ? '正在准备…' : '一键准备全部资产草案' }}</button>
+          <FilmAssetsStage v-else :key="active.key" :project="project" :busy="locked" :stage="active.key" :refresh-project="refreshProject"
+            @select-asset="assetTarget = $event" @busy-change="panelBusy = $event" @project-change="emit('projectChange', $event)" />
+        </template>
+
+        <template v-else-if="active.key === 'storyboard' || active.key === 'keyframes' || active.key === 'videos'">
+          <button v-if="active.key === 'storyboard' && !active.ready" class="button primary film-step-action" type="button"
+            :disabled="locked" @click="emit('createShots')">{{ busy ? '正在准备…' : '生成分镜草案' }}</button>
+          <FilmShotsStage v-else :key="active.key" :project="project" :busy="locked" :stage="active.key" :production="production"
+            @select-shot="shotTarget = $event" @busy-change="panelBusy = $event" @project-change="emit('projectChange', $event)"
+            @production-change="refreshProduction" />
+        </template>
+
+        <ProjectFinalVideo v-else :project="project" :busy="locked" allow-preview
+          @open-director="viewStage('videos')" @plan-change="finalVideoPlan = $event" @exported="exportedPlanHash = $event" />
+
+        <div v-if="checkpoint && active.status === 'current' && active.ready" class="film-step-actions">
+          <button type="button" class="button primary" :disabled="changing" @click="advance">
+            确认并继续 <ArrowRight :size="16" aria-hidden="true" />
+          </button>
         </div>
-        <button v-if="active.key !== current.key" class="button secondary" type="button"
-          :disabled="changing" @click="viewStage(current.key)">返回当前步骤</button>
-      </header>
-      <p v-if="active.key !== 'brief'" class="film-step-description muted">{{ active.description }}</p>
 
-      <FilmBriefStage v-if="active.key === 'brief'" :project="project" :busy="locked"
-        @save="saveBrief" @dirty="briefDirty = $event" @upload-reference="emit('uploadReference', $event)" @remove-reference="emit('removeReference')" />
-
-      <template v-else-if="active.key === 'script'">
-        <ScriptDraftReview v-if="project.versions.length" :project="project" :busy="locked" confirm-label="确认并继续"
-          @approve="approve" @revise="emit('revise', $event)" @editing="scriptEditing = $event" />
-        <button v-else class="button primary film-step-action" type="button" :disabled="locked" @click="emit('resume')">
-          {{ busy ? '正在准备…' : brief.sourceMode === 'import' ? '继续导入剧本' : '生成剧本草案' }}
-        </button>
+        <FilmRevisionComposer v-if="active.key !== 'export'" :project-id="project.id" :revision="project.revision"
+          :target="target" :unavailable="noTarget" :text-model="textModel" :model-settings="modelSettings"
+          :busy="props.busy || panelBusy || briefDirty || scriptEditing || Boolean(project.archivedAt)" :propose-brief="proposeBrief"
+          @apply="(suggestion, revision) => emit('applyRevision', suggestion, revision)" @settings="emit('settings')" @pending="revising = $event" />
       </template>
-
-      <template v-else-if="active.key === 'asset-design' || active.key === 'asset-images'">
-        <button v-if="active.key === 'asset-design' && !active.ready" class="button primary film-step-action" type="button"
-          :disabled="locked" @click="emit('prepareAssets')">{{ busy ? '正在准备…' : '一键准备全部资产草案' }}</button>
-        <FilmAssetsStage v-else :key="active.key" :project="project" :busy="locked" :stage="active.key" :refresh-project="refreshProject"
-          @select-asset="assetTarget = $event" @busy-change="panelBusy = $event" @project-change="emit('projectChange', $event)" />
-      </template>
-
-      <template v-else-if="active.key === 'storyboard' || active.key === 'keyframes' || active.key === 'videos'">
-        <button v-if="active.key === 'storyboard' && !active.ready" class="button primary film-step-action" type="button"
-          :disabled="locked" @click="emit('createShots')">{{ busy ? '正在准备…' : '生成分镜草案' }}</button>
-        <FilmShotsStage v-else :key="active.key" :project="project" :busy="locked" :stage="active.key" :production="production"
-          @select-shot="shotTarget = $event" @busy-change="panelBusy = $event" @project-change="emit('projectChange', $event)"
-          @production-change="refreshProduction" />
-      </template>
-
-      <ProjectFinalVideo v-else :project="project" :busy="locked" allow-preview
-        @open-director="viewStage('videos')" @plan-change="finalVideoPlan = $event" @exported="exportedPlanHash = $event" />
-
-      <div v-if="checkpoint && active.status === 'current' && active.ready" class="film-step-actions">
-        <button type="button" class="button primary" :disabled="changing" @click="advance">
-          确认并继续 <ArrowRight :size="16" aria-hidden="true" />
-        </button>
-      </div>
-    </section>
-
-    <FilmRevisionComposer v-if="active.key !== 'export'" :project-id="project.id" :revision="project.revision"
-      :target="target" :unavailable="noTarget" :text-model="textModel" :model-settings="modelSettings"
-      :busy="props.busy || panelBusy || briefDirty || scriptEditing || Boolean(project.archivedAt)" :propose-brief="proposeBrief"
-      @apply="(suggestion, revision) => emit('applyRevision', suggestion, revision)" @settings="emit('settings')" @pending="revising = $event" />
+    </FilmTimelineStep>
   </div>
 </template>
 
 <style scoped>
-.film-workspace { display: grid; align-content: start; gap: 15px; min-width: 0; max-width: 1160px; width: 100%; margin-inline: auto; }
-.film-step { display: grid; gap: 14px; min-width: 0; padding: clamp(14px, 2.4vw, 24px); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-.film-step-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.step-count { color: var(--muted); font-size: 12px; }
-.film-step-header h2 { margin: 4px 0 0; font-size: 1.35rem; }
+.film-workspace { --film-progress-height: 4.75rem; display: grid; align-content: start; gap: 15px; min-width: 0; max-width: 1160px; width: 100%; margin-inline: auto; }
 .film-step-description { margin: 0; }
 .film-step-actions { display: flex; justify-content: flex-end; }
 .film-step-action { justify-self: start; }

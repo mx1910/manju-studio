@@ -15,7 +15,10 @@ import { draftOutline, outlinePlanSchema, planOutline, reviewOutline } from './o
 import { checkProviderDraft } from './provider-script-review.ts'
 import { buildScriptVersion, MAX_SCRIPT_LENGTH } from './script.ts'
 import { ensureShortFilmBriefConfirmed, readShortFilmBrief } from './short-film.ts'
-import { expandWithTextModel, scriptModelTimeoutMs, textModelActive, TextModelError, type ShortFilmScriptTiming } from './text-model.ts'
+import {
+  combineTextGeneration, expandWithTextModel, reviewScriptWithTextModel, scriptModelTimeoutMs, textModelActive, TextModelError,
+  type ShortFilmScriptTiming,
+} from './text-model.ts'
 
 type DraftMode = 'idea' | 'outline'
 interface DraftFlow {
@@ -172,7 +175,9 @@ async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftA
   }
   if (claim.step === draftStep) {
     if (run.writerSource === 'provider') {
-      const written = await expandWithTextModel(run.mode, flow.readSource(planning.payload), run.durationSeconds, run.filmTiming)
+      const written = await expandWithTextModel(
+        run.mode, flow.readSource(planning.payload), run.durationSeconds, run.filmTiming, planning.payload,
+      )
       checkProviderDraft(written.text, run.filmTiming)
       return { kind: 'script_proposal', payload: { planId: planning.artifactId, ...written } }
     }
@@ -190,8 +195,28 @@ async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftA
   if (proposal.planId !== planning.artifactId) throw new Error('Draft refers to a different story plan')
   if (Boolean(proposal.generation) !== (run.writerSource === 'provider')) throw new Error('Draft writer source mismatch')
   if (proposal.generation && flow.readSource(planning.payload) !== source.text) throw new Error('Draft source did not match the plan')
-  // A saved proposal may come from an earlier writer that did not require timing annotations.
-  const review = proposal.generation ? checkProviderDraft(proposal.text) : flow.review(source.text, planning.payload, proposal.text)
+  if (proposal.generation) {
+    // A saved proposal may come from an earlier writer that did not require timing annotations.
+    checkProviderDraft(proposal.text)
+    const reviewed = await reviewScriptWithTextModel(
+      run.mode, source.text, planning.payload, proposal.text, run.durationSeconds, run.filmTiming,
+    )
+    const review = checkProviderDraft(reviewed.text, run.filmTiming)
+    const finalProposal: Proposal = {
+      ...proposal,
+      text: reviewed.text,
+      generation: combineTextGeneration(reviewed.generation, [proposal.generation]),
+    }
+    return {
+      kind: 'review_report',
+      payload: {
+        ...review, planId: planning.artifactId, draftId: writing.artifactId,
+        reviewModel: reviewed.generation.model,
+      },
+      proposal: finalProposal,
+    }
+  }
+  const review = flow.review(source.text, planning.payload, proposal.text)
   return { kind: 'review_report', payload: { ...review, planId: planning.artifactId, draftId: writing.artifactId }, proposal }
 }
 
@@ -222,8 +247,12 @@ async function publishDraft(client: PoolClient, run: DraftRun, proposal: Proposa
 
 export async function generateScriptDraft(projectId: string, accountId: string, mode: DraftMode, input?: DraftRequest) {
   const run = await transaction(client => prepareDraft(client, projectId, accountId, mode, input))
+  const extendedLease = run.writerSource === 'provider' ? {
+    steps: [`${run.workflowKey}.draft`, `${run.workflowKey}.review`],
+    seconds: scriptModelTimeoutMs / 1000 + 30,
+  } : undefined
   for (let index = 0; index < 3; index++) {
-    const claim = await claimWorkflowStep(run, run.writerSource === 'provider' ? modelWriterLease(run) : undefined)
+    const claim = await claimWorkflowStep(run, extendedLease)
     if (!claim) break
     let artifact: DraftArtifact
     try {

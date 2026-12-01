@@ -1,4 +1,4 @@
-import { shallowRef } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { ApiConnectionError, ApiError, api, json } from './api'
 import type { DramaSeries, DramaSeriesDraftInput, DramaSeriesSummary, Project, ProjectSummary, SeriesCreateInput, ShortFilmBriefInput, ShortFilmSeed, User } from '../shared/domain'
 import { threeShotIdea, threeShotScript } from '../shared/three-shot-example'
@@ -36,6 +36,12 @@ export function useWorkspace() {
   const series = shallowRef<DramaSeries | null>(null)
   const project = shallowRef<Project | null>(null)
   const page = shallowRef<StudioPage>('home')
+  watch(() => page.value === 'short-film' ? project.value?.id : undefined, id => {
+    const state = { ...window.history.state }
+    if (id) state.shortFilmProject = id
+    else delete state.shortFilmProject
+    window.history.replaceState(state, '')
+  })
   const activeTextModel = shallowRef<string>()
   const desktopModelSettings = shallowRef(false)
   const loading = shallowRef(true)
@@ -102,7 +108,17 @@ export function useWorkspace() {
     await run(async () => {
       const session = await api<{ user: User | null }>('/auth/session')
       user.value = session.user
-      if (session.user) await loadProjects()
+      if (session.user) {
+        await loadProjects()
+        const id = window.history.state?.shortFilmProject
+        if (projects.value.some(item => item.id === id)) {
+          const opened = await api<Project>(`/projects/${id}`)
+          if (opened.shortFilm && !opened.archivedAt && !opened.seriesEpisode) {
+            project.value = opened
+            page.value = 'short-film'
+          }
+        }
+      }
     })
     loading.value = false
   }

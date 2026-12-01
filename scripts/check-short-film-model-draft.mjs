@@ -24,9 +24,14 @@ const cameraLines = [
 const sceneOne = ['第1场：旧车站', '时间：预计 18 秒', ...cameraLines.slice(0, 3), ''].join('\n')
 const sceneTwo = ['第2场：邮局', '时间：预计 18 秒', ...cameraLines.slice(3)].join('\n')
 const completeText = sceneOne + sceneTwo
+const originalSceneOne = sceneOne.replace('空信封卡在站牌缝里。', '一封信落在地上。')
+const middleClue = '中段揭晓：蓝色印章属于邮差的母亲。'
+const unmannedIdea = '无人飞船在火星展开太阳帆，全片不得有人物或对白。'
 const observed = []
 const receivedResume = Promise.withResolvers()
 const releaseResume = Promise.withResolvers()
+const receivedReview = Promise.withResolvers()
+const releaseReview = Promise.withResolvers()
 const provider = createServer(async (req, res) => {
   if (req.method !== 'POST' || req.url !== '/v1/chat/completions'
     || req.headers.authorization !== 'Bearer film-regression-fixture') {
@@ -46,15 +51,35 @@ const provider = createServer(async (req, res) => {
       receivedResume.resolve()
       await releaseResume.promise
       choices = [{ finish_reason: 'stop', message: { content: [
-        { type: 'text', text: sceneOne }, { type: 'text', text: sceneTwo },
+        { type: 'text', text: originalSceneOne }, { type: 'text', text: sceneTwo },
       ] } }, { finish_reason: 'length', message: null }]
       break
     case 3:
+      receivedReview.resolve()
+      await releaseReview.promise
+      choices = [{ finish_reason: 'stop', message: { content: completeText } }]
+      break
+    case 4:
       choices = [{ finish_reason: 'content_filter', message: { content: completeText } }]
       break
-    default:
-      res.writeHead(500).end()
-      return
+    default: {
+      const input = JSON.parse(body.messages[1].content)
+      let content
+      if (typeof input.section === 'string') {
+        content = input.section.includes(middleClue) ? middleClue : '邮车穿过小镇。'
+      } else if (input.orderedScriptNotes) {
+        content = JSON.stringify({
+          title: '长稿需求卡', synopsis: input.orderedScriptNotes.join('\n'),
+          durationSeconds: 36, aspect: '16:9', visualStyle: '水彩',
+        })
+      } else if (input.source === unmannedIdea) {
+        content = '第1场：火星上空\n时间：预计 30 秒\n无人飞船面向火星。银色太阳帆缓慢展开。'
+      } else {
+        res.writeHead(500).end()
+        return
+      }
+      choices = [{ finish_reason: 'stop', message: { content } }]
+    }
   }
   res.writeHead(200, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify({ choices, usage: { total_tokens: 164 } }))
@@ -113,8 +138,18 @@ try {
       WHERE task.project_id = $1 AND task.role = 'writer' AND attempt.state = 'running'`, [created.id])
     assert.equal(writer?.covers_request, true, 'The writer lease must outlive its model timeout.')
     await api(resumePath, 'POST', {}, 409)
+    releaseResume.resolve()
+    await Promise.race([receivedReview.promise, resumed.then(() => assert.fail('Expected a model call during review.'))])
+    const { rows: [reviewer] } = await client.query(`
+      SELECT attempt.lease_expires_at > clock_timestamp() + interval '90 seconds' AS covers_request
+      FROM manju_domain.agent_attempts attempt JOIN manju_domain.agent_tasks task
+        ON (task.project_id, task.run_id, task.id) = (attempt.project_id, attempt.run_id, attempt.task_id)
+      WHERE task.project_id = $1 AND task.role = 'reviewer' AND attempt.state = 'running'`, [created.id])
+    assert.equal(reviewer?.covers_request, true, 'The reviewer lease must outlive its model timeout.')
+    await api(resumePath, 'POST', {}, 409)
   } finally {
     releaseResume.resolve()
+    releaseReview.resolve()
     await resumed
   }
   const drafted = await resumed
@@ -122,9 +157,23 @@ try {
   assert.equal(drafted.versions.length, 1)
   const [version] = drafted.versions
   assert.equal(version.text, completeText)
-  assert.deepEqual(version.generation, { source: 'provider', model: fixtureModel, totalTokens: 164 })
+  assert.deepEqual(version.generation, { source: 'provider', model: fixtureModel, totalTokens: 328 })
   assert.deepEqual((await api(resumePath, 'POST', {}, 200)).versions, drafted.versions)
-  assert.equal(observed.length, 2, 'Reopening or replaying the saved draft must not submit another model call.')
+  assert.equal(observed.length, 3, 'Reopening or replaying the saved draft must not submit another model call.')
+
+  const writerInput = JSON.parse(observed[1].messages[1].content)
+  assert.equal(writerInput.source, sourceText)
+  assert(writerInput.storyPlan, 'The writer must receive the planner handoff, not only the original premise.')
+  assert.match(observed[1].messages[0].content, /潜台词/u)
+  assert.match(observed[1].messages[0].content, /原创/u)
+  const reviewInput = JSON.parse(observed[2].messages[1].content)
+  assert.equal(reviewInput.draft, originalSceneOne + sceneTwo)
+  assert.notEqual(version.text, reviewInput.draft)
+  assert(reviewInput.storyPlan, 'The reviewer must receive the structured planner handoff.')
+  assert.match(observed[2].messages[0].content, /独立的资深中文剧本审稿人/u)
+  assert.match(observed[2].messages[0].content, /实质性修订/u)
+  assert.match(observed[2].messages[0].content, /人物弧线/u)
+  assert.match(observed[2].messages[0].content, /空间连续性/u)
 
   const filtered = await api(path + '/short-film/script-suggestion', 'POST', {
     baseVersionId: version.id, revision: drafted.revision, instruction: '给信封加一个邮戳。',
@@ -151,11 +200,42 @@ try {
   }
   assert.deepEqual((await api(path, 'GET', undefined, 200)).shots, board.shots)
   assert.deepEqual(observed.map(body => [body.model, body.max_completion_tokens, body.max_tokens]), [
-    [fixtureModel, 8192, undefined], [fixtureModel, 8192, undefined], [fixtureModel, 8192, undefined],
+    [fixtureModel, 8192, undefined], [fixtureModel, 8192, undefined],
+    [fixtureModel, 8192, undefined], [fixtureModel, 8192, undefined],
   ])
-  console.log('Short-film model draft PASS: truncated result, retained brief, exclusive resume, segmented draft and filtered revision. Six timed action shots preserved their source and exact durations (36s).')
+  const ideaProject = await api('/projects', 'POST', { title: '火星' }, 201)
+  const ideaStart = observed.length
+  await api('/projects/' + ideaProject.id + '/script', 'POST', { mode: 'idea', text: unmannedIdea }, 201)
+  const ideaCalls = observed.slice(ideaStart).map(call => JSON.parse(call.messages[1].content))
+  assert.equal(ideaCalls.length, 2)
+  for (const input of ideaCalls) {
+    assert.equal(input.source, unmannedIdea)
+    assert.equal(input.storyPlan, undefined, 'Local fallback characters and beats must stay out of model-written ideas.')
+  }
+
+  // Force a supplementary character across the first section boundary, plus a clue far from both ends.
+  const longSource = ('夜'.repeat(7999) + '🌙' + '路'.repeat(30_000) + middleClue).padEnd(80_000, '灯')
+  const imported = await api('/projects', 'POST', { title: '邮差', shortFilm: { sourceMode: 'import', sourceText: longSource } }, 201)
+  const proposalPath = '/projects/' + imported.id + '/short-film/proposal'
+  const proposalInput = { revision: imported.revision, requestId: randomUUID(), instruction: '保留印章的归属。' }
+  const proposalStart = observed.length
+  const proposed = await api(proposalPath, 'POST', proposalInput, 200)
+  const proposalCalls = observed.slice(proposalStart).map(call => JSON.parse(call.messages[1].content))
+  const fragments = proposalCalls.slice(0, -1)
+  assert(fragments.length > 1)
+  assert(fragments.every((part, i) => part.part === i + 1 && part.parts === fragments.length
+    && part.section.length <= 8000 && part.section.isWellFormed() && part.instruction === proposalInput.instruction))
+  assert.equal(fragments.map(part => part.section).join(''), longSource)
+  assert(proposalCalls.at(-1).orderedScriptNotes.includes(middleClue))
+  assert.equal(proposed.shortFilm.sourceText, longSource)
+  assert(proposed.shortFilm.synopsis.includes(middleClue))
+  assert.equal(proposed.shortFilm.proposal.totalTokens, proposalCalls.length * 164)
+  await api(proposalPath, 'POST', proposalInput, 200)
+  assert.equal(observed.length, proposalStart + proposalCalls.length)
+  console.log('Short-film model draft PASS: planner handoff, detailed writer prompt, independent quality-review call, timed exclusive leases, combined token accounting, truncated writer response recovery, and filtered revision. Six action shots preserved their source and exact durations (36s).')
 } finally {
   releaseResume.resolve()
+  releaseReview.resolve()
   await client.end()
   await new Promise(resolve => provider.close(resolve))
 }

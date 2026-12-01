@@ -31,6 +31,13 @@ export const scriptModelTimeoutMs = 90_000
 type TextModelDraft = { text: string; generation: ScriptTextGeneration }
 type TextModelMessage = { role: 'system' | 'user'; content: string }
 
+export function combineTextGeneration(final: ScriptTextGeneration, preceding: ScriptTextGeneration[]): ScriptTextGeneration {
+  const calls = [...preceding, final]
+  const totalTokens = calls.reduce<number | undefined>((sum, call) =>
+    sum !== undefined && call.totalTokens !== undefined ? sum + call.totalTokens : undefined, 0)
+  return { source: 'provider', model: final.model, ...(totalTokens !== undefined ? { totalTokens } : {}) }
+}
+
 function rejectedDraft(status: number): TextModelError {
   if (status === 401 || status === 403) return new TextModelError(502, '文本服务拒绝了 API Key 或模型权限。请检查模型设置后继续。')
   if (status === 402) return new TextModelError(502, '文本服务返回余额不足。请检查供应商账户后继续。')
@@ -114,6 +121,33 @@ export async function requestTextCompletion(messages: TextModelMessage[], task?:
 
 export type ShortFilmScriptTiming = Pick<ShortFilmBrief, 'durationSeconds' | 'shotMode'>
 
+type ScriptDraftMode = 'idea' | 'outline'
+
+function storyCraftGuidance(mode: ScriptDraftMode) {
+  const sourceGuidance = mode === 'idea'
+    ? [
+      '创意模式：以用户原文及其中的限制为依据，把输入发展成完整故事。包括无人、无对白、固定结局等要求。用符合原设定的事件、阻碍、变化和结果推进故事。',
+      '让每个关键转折由人物的行动、已出现的物件或前文信息触发。不要为了反转临时增加秘密身份、巧合或未铺垫的新规则。',
+    ]
+    : [
+      '大纲模式：把原大纲写成完整可拍的剧本。逐项保留原稿中的人物、关系、事件、关键物件、信息揭示顺序和结局，不得删掉重要情节或用新剧情替换。',
+      '策划方案用于拆分时长和辨认场次。原大纲的事件顺序优先，扩写只补足动作衔接、人物反应、空间关系和自然对白，不擅自添加会改变含义的新事实。',
+    ]
+  return [
+    '先在内部建立清楚的戏剧因果，再直接交付完整剧本。不要输出构思过程、提纲、评价或写作说明。',
+    ...sourceGuidance,
+    '开场尽快给出一个具体、可见或可听的异常、目标或未解决的问题。观众应能说清主角现在要做什么，以及继续不做会失去什么。',
+    '每场围绕一个可执行目标推进。写清阻碍如何改变局面、人物据此采取什么行动、行动造成什么新结果。场与场之间要有因果或明确的时间、地点转移。',
+    '人物要有可辨认的欲望、顾虑和选择。重要情绪通过停顿、视线、动作、物件处理和说话方式呈现，不用“他很悲伤”“气氛紧张”等抽象判断代替表演。',
+    '对白要像具体的人在当下对另一个人说话。区分人物的用词、节奏和回避方式，使用潜台词与未说完的信息推进关系；避免对白复述画面、解释观众已知信息、齐声说教或连续口号。',
+    '动作必须能拍、能演、能剪辑。交代人物在空间中的位置、动作对象、动作前后状态和必要的反应镜头。使用少量准确的感官细节建立场景，不堆砌形容词，不写无法呈现的内心独白。',
+    '让声音、环境变化、静默或节奏停顿承担具体叙事作用。每个段落都应推动目标、冲突、信息或情绪，删除重复的确认动作、空泛旁白和只为凑长度的对白。',
+    '追求具体、原创、可信的场景与人物关系。避免模板化的误会、巧合救场、突然告白、坏人自白和无铺垫反转；题材需要时也要提前给足线索并让结局由前文必然推出。',
+    '结尾要由主角的选择或可核对的新信息完成情绪回收。不要用“故事结束”“众人恍然大悟”或抽象感悟代替最后一个动作、画面或信息。',
+    '内容可以充分展开，不要为了省字把人物动机、关键动作、因果关系和情绪变化压缩成几句梗概；同时不重复表达已经明确的信息。',
+  ]
+}
+
 export function shortFilmScriptGuidance({ durationSeconds, shotMode }: ShortFilmScriptTiming) {
   const { minSeconds, maxSeconds, maxCount } = shortFilmShotLimits
   const minimumScenes = shotMode === 'scene' ? Math.ceil(durationSeconds / maxSeconds) : 1
@@ -126,28 +160,69 @@ export function shortFilmScriptGuidance({ durationSeconds, shotMode }: ShortFilm
   const clipLimit = shotMode === 'scene' ? ''
     : `自动拆分时，每场按不超过 ${maxSeconds} 秒的镜头计算，全片最多 ${maxCount} 个镜头。\n`
   return [
-    `写 ${sceneCount}，每场 ${sceneSeconds}，所有场次相加必须正好是 ${durationSeconds} 秒。`,
+    `写 ${sceneCount}，每场 ${sceneSeconds}，所有场次相加必须正好是 ${durationSeconds} 秒。剧本要像真实表演和剪辑后的成片，不要把整段时长当成一句梗概。`,
     `可直接采用已核算的时间安排：共 ${suggestedCount} 场，各场依次 ${suggestedTimes.join('、')} 秒。若大纲明确要求其他场次安排，则优先保留大纲。`,
     `${clipLimit}每场用“第N场：具体地点”开头，N 从 1 开始连续编号。紧接着写一行“时间：预计 N 秒”，每场只出现一行时长。`,
-    '每场写明镜头能拍到的动作或变化。让观众有时间看清线索和反应，给结尾的回收留出一个清楚的动作和停顿。',
-    '短时长优先使用少量场景和短句，给动作、停顿和对白都留出时间。对白用“角色名：对白”，动作单独一行。',
+    '每场至少有明确的画面起点、推动变化和收束状态。让前一场制造的问题、线索或决定在后续场次产生可见影响。',
+    '按镜头可执行的表演速度安排秒数，给观众看清关键动作、反应和线索的时间。不能为了满足时长删掉情节因果，也不能用重复走路、重复对视填满时长。',
+    '对白用“角色名：对白”，动作和环境声各自独占一行。人物发言要留出对方听见、反应和作出选择的时间，不把长篇说明塞进短镜头。',
+    '片长较短时优先保留最有戏的冲突和一个清楚的情绪转变。场景数量服从故事需要与镜头时长限制，不为了凑场数拆碎连续动作。',
   ].join('\n')
 }
 
 export function expandWithTextModel(
-  mode: 'idea' | 'outline', text: string, durationSeconds: number = outlineDuration.default, shortFilm?: ShortFilmScriptTiming,
+  mode: ScriptDraftMode, text: string, durationSeconds: number = outlineDuration.default,
+  shortFilm?: ShortFilmScriptTiming, storyPlan?: unknown,
 ) {
   const seconds = shortFilm?.durationSeconds ?? durationSeconds
   const instructions = [
-    `你是中文短片编剧，交付 ${seconds} 秒可拍摄的剧本。`,
-    '开场尽早让观众看到或听到一个能引出问题的具体细节。通过主角的行动写清他想做什么、哪里受阻、最后作出什么选择。',
-    '悬疑或反转要在开场埋下可见或可听的线索，结尾用观众看得到的动作或确切的信息回收线索，说明开头细节为什么会出现。避免只写“悬念揭晓”或“观众恍然”。',
-    '用可拍的动作、表情、声音和简短对白表达。保留输入已有的对白、人物关系和结局。只输出剧本纯文本。',
+    `你是有院线短片和系列剧经验的中文编剧，交付一份结构完整、人物鲜明、可直接拍摄的 ${seconds} 秒剧本。`,
+    ...storyCraftGuidance(mode),
     shortFilm ? shortFilmScriptGuidance(shortFilm)
-      : `每场以独占一行的“第N场：地点”开头，N 为阿拉伯数字。下一行写“时间：预计 N 秒”，各场秒数相加等于 ${seconds}。动作独占一行，对白用“角色名：对白”。`,
+      : [
+        `每场以独占一行的“第N场：具体地点”开头，N 从 1 连续编号。下一行写“时间：预计 N 秒”，所有场次秒数相加必须正好等于 ${seconds}。`,
+        '动作、人物对白和必要的声音提示分别独占一行。使用清楚、统一、可供片场拆镜的纯文本格式。',
+      ].join('\n'),
+    '只输出完成后的剧本文本，不加标题解释、Markdown 代码围栏、人物分析或镜头清单。',
   ].join('\n')
   return requestTextCompletion([
     { role: 'system', content: instructions },
-    { role: 'user', content: `${mode === 'idea' ? '创意' : '大纲'}\n${text}` },
+    { role: 'user', content: JSON.stringify({
+      inputType: mode === 'idea' ? '创意' : '剧本大纲',
+      source: text,
+      ...(mode === 'outline' && storyPlan ? { storyPlan } : {}),
+      targetDurationSeconds: seconds,
+    }) },
+  ], 'script')
+}
+
+export async function reviewScriptWithTextModel(
+  mode: ScriptDraftMode,
+  source: string,
+  storyPlan: unknown,
+  draft: string,
+  durationSeconds: number,
+  shortFilm?: ShortFilmScriptTiming,
+) {
+  const seconds = shortFilm?.durationSeconds ?? durationSeconds
+  const instructions = [
+    '你是独立的资深中文剧本审稿人和剧本医生。你收到编剧草稿后必须亲自完成质量审查与必要的实质性修订，不是只做格式检查，也不是只给修改意见。',
+    '逐项检查故事因果、人物目标与行动、冲突升级、场次转折、人物弧线、对白潜台词、空间连续性、动作可拍性、情绪节奏、原创性、开头铺垫与结尾回收。检查每个场景是否产生新信息、压力、选择或后果。',
+    '删去套话、空泛形容、重复解释、无效动作、机械对白和只为凑时长的段落。把抽象情绪改成演员可表演、摄影可捕捉、剪辑可确认的细节。对白要贴合说话者身份和当下关系，不能用说明书式台词补叙事漏洞。',
+    mode === 'outline'
+      ? '输入大纲中的人物、事件、关键物件、信息揭示顺序和结局均为事实基线。修订时必须逐项保留并保持顺序，不得省略、调换或改写其含义，不得补入会改变原意的新人物、新背景或新结局。'
+      : '把用户原始创意及其限制作为审稿基线。移除草稿中与原文冲突的角色、对白、事件或结局。无人故事通过环境、物件和状态变化推进，有明确结局时必须保留。',
+    '尽可能保留草稿中已经成立的内容，只改会提升成片质量的部分。不得把剧本缩写成梗概。不得在最终稿前后附上审稿意见、评分、修改清单或“修订稿”等说明。',
+    shortFilm ? shortFilmScriptGuidance(shortFilm)
+      : `成片总时长必须保持 ${seconds} 秒，各场格式与时长标注必须保留。`,
+    '最终只输出修订后的完整剧本文本。',
+  ].join('\n')
+  return requestTextCompletion([
+    { role: 'system', content: instructions },
+    { role: 'user', content: JSON.stringify({
+      inputType: mode === 'idea' ? '创意' : '剧本大纲', source, draft,
+      ...(mode === 'outline' && storyPlan ? { storyPlan } : {}),
+      targetDurationSeconds: seconds,
+    }) },
   ], 'script')
 }
