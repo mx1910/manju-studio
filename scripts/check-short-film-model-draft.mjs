@@ -27,6 +27,10 @@ const completeText = sceneOne + sceneTwo
 const originalSceneOne = sceneOne.replace('空信封卡在站牌缝里。', '一封信落在地上。')
 const middleClue = '中段揭晓：蓝色印章属于邮差的母亲。'
 const unmannedIdea = '无人飞船在火星展开太阳帆，全片不得有人物或对白。'
+const placeholderDrafts = new Map([
+  ['值班员巡查展厅。', '第1场：展厅\n时间：预计 16 秒\n（待补镜头内容）'],
+  ['值班员等待开灯。', '第1场：地点待定\n时间：预计 16 秒\n红灯亮起。'],
+])
 const observed = []
 const receivedResume = Promise.withResolvers()
 const releaseResume = Promise.withResolvers()
@@ -74,6 +78,8 @@ const provider = createServer(async (req, res) => {
         })
       } else if (input.source === unmannedIdea) {
         content = '第1场：火星上空\n时间：预计 30 秒\n无人飞船面向火星。银色太阳帆缓慢展开。'
+      } else if (placeholderDrafts.has(input.source)) {
+        content = placeholderDrafts.get(input.source)
       } else {
         res.writeHead(500).end()
         return
@@ -232,6 +238,19 @@ try {
   assert.equal(proposed.shortFilm.proposal.totalTokens, proposalCalls.length * 164)
   await api(proposalPath, 'POST', proposalInput, 200)
   assert.equal(observed.length, proposalStart + proposalCalls.length)
+  for (const premise of placeholderDrafts.keys()) {
+    const project = await api('/projects', 'POST', {
+      title: '占位校验', shortFilm: { sourceMode: 'idea', sourceText: premise },
+    }, 201)
+    const projectPath = '/projects/' + project.id
+    await api(projectPath + '/short-film', 'PATCH', {
+      revision: project.revision, title: project.title, synopsis: premise,
+      durationSeconds: 16, aspect: '16:9', visualStyle: '写实', shotMode: 'auto', confirm: true,
+    }, 200)
+    const rejected = await api(projectPath + '/script', 'POST', { mode: 'outline', text: premise, durationSeconds: 16 }, 502)
+    assert.match(rejected.error, /地点|动作/u)
+    assert.deepEqual((await api(projectPath, 'GET', undefined, 200)).versions, [])
+  }
   console.log('Short-film model draft PASS: planner handoff, detailed writer prompt, independent quality-review call, timed exclusive leases, combined token accounting, truncated writer response recovery, and filtered revision. Six action shots preserved their source and exact durations (36s).')
 } finally {
   releaseResume.resolve()

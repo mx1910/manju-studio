@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import type { Asset, AssetProfile, AssetRequirement, AssetVersion, Project, ProjectMedia, ProjectSummary, ScriptScene, ScriptSuggestion, ScriptVersion, Shot, ShotManifest, SourceScript, StoryEvent } from '../../shared/domain.ts'
 import { assetRequirementNameKey, reconcileCharacterRequirements } from '../asset-requirement-roles.ts'
-import { characterFromCue, explicitCharacters } from '../script.ts'
+import { readSceneSegments, reconcileSceneCharacters } from '../script.ts'
 import type { ScriptAnalysis } from '../script-analysis.ts'
 import { readShortFilmBrief } from '../short-film.ts'
 
@@ -256,17 +256,10 @@ export async function readProjectState(client: PoolClient, projectId: string): P
     ORDER BY script_version_id, sequence`, params)
 
   const scenesByVersion = groupBy(sceneRows, (row) => row.script_version_id)
-  const declaredByScene = new Map<string, Set<string>>()
   const scriptsById = new Map(versionRows.map(row => [row.id, row.body]))
   for (const scene of sceneRows) {
-    if (!scene.characters.some(name => characterFromCue(name) !== name)) continue
-    const text = scriptsById.get(scene.script_version_id)?.slice(scene.source_start, scene.source_end) ?? ''
-    const declared = explicitCharacters(text)
-    declaredByScene.set(scene.id, declared)
-    scene.characters = [...new Set(scene.characters.flatMap(name => {
-      const character = declared.has(name) ? name : characterFromCue(name)
-      return character ? [character] : []
-    }))]
+    const body = scriptsById.get(scene.script_version_id)
+    if (body !== undefined) scene.characters = reconcileSceneCharacters(scene.characters, body.slice(scene.source_start, scene.source_end))
   }
   const analysisByScene = new Map(analyses.flatMap(({ version_id, scenes }) =>
     scenes.map(({ id, segments }) => [`${version_id}/${id}`, segments] as const)))
@@ -297,7 +290,9 @@ export async function readProjectState(client: PoolClient, projectId: string): P
     approvedScriptId: origin?.approved_script_id ?? null,
     ...(requirements ? { assetRequirements: {
       scriptVersionId: requirements.script_version_id,
-      items: reconcileCharacterRequirements(requirements.items, declaredByScene).map((item) => {
+      items: reconcileCharacterRequirements(requirements.items, {
+        versionId: requirements.script_version_id, scenes: scenesByVersion.get(requirements.script_version_id) ?? [],
+      }).map((item) => {
         const existingAssetId = catalog.get(`${item.type}/${assetRequirementNameKey(item.name)}`)
         return existingAssetId ? { ...item, existingAssetId } : item
       }),
@@ -321,7 +316,7 @@ export async function readProjectState(client: PoolClient, projectId: string): P
           characters: scene.characters,
           start: scene.source_start,
           end: scene.source_end,
-          ...(segments ? { segments: segments.map((segment) => ({ ...segment, text: row.body.slice(segment.start, segment.end) })) } : {}),
+          ...(segments ? { segments: readSceneSegments(row.body, scene.source_start, scene.source_end, segments) } : {}),
         }
       }),
       createdAt: row.created_at.toISOString(),

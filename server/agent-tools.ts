@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type { AssetScriptSource } from './asset-requirement-roles.ts'
+import { reconcileSceneCharacters } from './script.ts'
 
 type AgentRole = 'planner' | 'writer' | 'asset' | 'storyboard' | 'reviewer' | 'director'
 type AgentToolCode = 'unknown_tool' | 'invalid_arguments' | 'inactive_lease' | 'forbidden' | 'unavailable' | 'storage_error'
@@ -26,6 +27,11 @@ type StructuredScriptSource = {
 }
 
 type AssetScriptMetadata = { versionId: string; assetScenes: AssetScriptSource['scenes'] }
+type StoredAssetScript = {
+  versionId: string
+  text: string
+  assetScenes: Array<AssetScriptSource['scenes'][number] & { start: number; end: number }>
+}
 
 type ApprovedAsset = {
   assetId: string
@@ -155,9 +161,10 @@ const draftQuery = `
 
 const assetRequirementQuery = `
   SELECT jsonb_build_object(
-    'versionId', version.id, 'assetScenes', COALESCE((
+    'versionId', version.id, 'text', version.body, 'assetScenes', COALESCE((
       SELECT jsonb_agg(jsonb_build_object('id', scene.id, 'title', scene.title,
-        'location', scene.location, 'characters', scene.characters) ORDER BY scene.ordinal)
+        'location', scene.location, 'characters', scene.characters,
+        'start', scene.source_start, 'end', scene.source_end) ORDER BY scene.ordinal)
       FROM manju_domain.scenes scene
       WHERE (scene.project_id, scene.episode_id, scene.script_version_id)
         = (version.project_id, version.episode_id, version.id)
@@ -258,7 +265,12 @@ export function createAgentToolDispatcher(database: Pick<PoolClient, 'query'>, l
       case 'script.approved.assets': {
         const parsed = structureArgs.safeParse(args)
         if (!parsed.success) throw new AgentToolError('invalid_arguments')
-        return read<AssetScriptMetadata>(assetRequirementRoles, assetRequirementQuery, [parsed.data.artifactId ?? null])
+        const source = await read<StoredAssetScript>(assetRequirementRoles, assetRequirementQuery, [parsed.data.artifactId ?? null])
+        // Compare UTF-16 scene offsets locally and expose only approved asset metadata to the role.
+        const assetScenes = source.assetScenes.map(({ id, title, location, characters, start, end }) => ({
+          id, title, location, characters: reconcileSceneCharacters(characters, source.text.slice(start, end)),
+        }))
+        return { versionId: source.versionId, assetScenes } satisfies AssetScriptMetadata
       }
       case 'asset.readApproved': {
         const parsed = assetArgs.safeParse(args)

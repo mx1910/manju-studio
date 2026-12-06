@@ -24,6 +24,8 @@ const metadataLabels = /^(?:地点|场景地点|拍摄地点|场景|场次|时�
 const segmentLabel = /^([\p{L}\p{N}·・_][\p{L}\p{N}·・_.'’ \-]{0,23})[ \t]*(?:[（(]([^）)\r\n]*)[）)][ \t]*)?[：:]/u
 const narrationLabels = /^(?:旁白|画外音|解说|叙述|narrator|narration|voice[ -]?over|v\.?[ \t]*o\.?)$/iu
 const actionLabels = /^(?:动作|行动|场景动作|场景描述|画面|舞台指示|action|description|stage directions?)$/iu
+const productionCue = /^(?:环境声|环境音|屏幕文字|画面文字|门牌文字)$/u
+const timecode = /^[0-9０-９]{1,2}[:：][0-5０-５][0-9０-９](?:[:：][0-5０-５][0-9０-９])?(?:[.,][0-9０-９]{1,3})?(?=\s|$)\s*/u
 const cameraCue = /^(?:镜头(?:特写|切换|切至|转向|拉远|拉近|推进|平移|跟拍|定格|摇移|俯拍|仰拍|闪回)|特写|大特写|近景|中景|远景|全景|空镜|切至|画面切换)$/u
 const writingCue = /^(?<author>[\p{Script=Han}]{2,4}?)(?:在[^\s：:]{1,12})?(?:写下|写道|留言道)$/u
 const nonPersonSubject = /^(?:她|他|他们|她们|有人|上面|纸上|书上|日记|信上|纸条|镜头|画面)$/u
@@ -33,6 +35,27 @@ export function characterFromCue(label: string): string | undefined {
   if (cameraCue.test(label)) return
   const author = writingCue.exec(label)?.groups?.author
   return author ? (nonPersonSubject.test(author) ? undefined : author) : label
+}
+
+export function stripScriptTimecode(line: string) {
+  return line.replace(timecode, '')
+}
+
+export function scriptActionCue(line: string, label = segmentLabel.exec(line)) {
+  if (!label) return
+  const name = label[1].trim()
+  if (productionCue.test(name) || actionLabels.test(name) || cameraCue.test(name)) {
+    return { body: line.slice(label[0].length).trim(), productionText: name.endsWith('文字') }
+  }
+}
+
+export function mayBeLegacyCharacterCue(name: string) {
+  return productionCue.test(name) || /^[0-9０-９]{1,2}$/u.test(name) || characterFromCue(name) !== name
+}
+
+// Old versions stored inferred speakers. Check the original scene so declared or speaking names survive.
+export function reconcileSceneCharacters(characters: string[], text: string): string[] {
+  return characters.some(mayBeLegacyCharacterCue) ? sceneCharacters(text) : characters
 }
 
 export function explicitCharacters(text: string): Set<string> {
@@ -63,6 +86,18 @@ function sceneHeading(line: string) {
   return { title, location }
 }
 
+function sceneCharacters(text: string): string[] {
+  const characters = explicitCharacters(text)
+  for (const row of text.matchAll(/[^\r\n]+/gu)) {
+    const content = stripScriptTimecode(row[0].trimStart())
+    const direction = segmentLabel.exec(content)?.[1].trim()
+    const speaker = direction && writingCue.test(direction)
+      ? characterFromCue(direction) : classifyScriptLine(content)?.speaker
+    if (speaker) characters.add(speaker)
+  }
+  return [...characters]
+}
+
 export function parseScenes(text: string): ScriptScene[] {
   const boundaries: Array<{ start: number; title: string; location: string }> = []
   for (const match of text.matchAll(/[^\r\n]+/gu)) {
@@ -75,20 +110,12 @@ export function parseScenes(text: string): ScriptScene[] {
   return boundaries.map((boundary, index) => {
     const end = boundaries[index + 1]?.start ?? text.length
     const sceneText = text.slice(boundary.start, end)
-    const characters = explicitCharacters(sceneText)
-    for (const row of sceneText.matchAll(/[^\r\n]+/gu)) {
-      const direction = segmentLabel.exec(row[0].trimStart())?.[1].trim()
-      const speaker = direction && writingCue.test(direction)
-        ? characterFromCue(direction) : classifyScriptLine(row[0])?.speaker
-      if (speaker) characters.add(speaker)
-    }
-
     return {
       id: randomUUID(),
       title: boundary.title,
       location: locationMetadata.exec(sceneText)?.[1].trim() || boundary.location,
       text: sceneText,
-      characters: [...characters],
+      characters: sceneCharacters(sceneText),
       start: boundary.start,
       end,
     }
@@ -96,7 +123,7 @@ export function parseScenes(text: string): ScriptScene[] {
 }
 
 export function classifyScriptLine(line: string): Pick<ScriptSegment, 'kind' | 'speaker'> | null {
-  const content = line.trimStart()
+  const content = stripScriptTimecode(line.trimStart())
   if (!content || sceneHeading(content)) return null
 
   const shot = inlineShotHeader.exec(content)
@@ -107,7 +134,7 @@ export function classifyScriptLine(line: string): Pick<ScriptSegment, 'kind' | '
 
   const name = label[1].trim()
   if (narrationLabels.test(name)) return { kind: 'narration' }
-  if (actionLabels.test(name) || cameraCue.test(name) || writingCue.test(name)) return { kind: 'action' }
+  if (scriptActionCue(content, label) || writingCue.test(name)) return { kind: 'action' }
   if (metadataLabels.test(name) || additionalMetadataLabels.test(name)) return null
   if (label[2]?.split(/[、，,；;]/u).some((qualifier) => narrationLabels.test(qualifier.trim()))) {
     return { kind: 'narration', speaker: name }
@@ -144,6 +171,13 @@ export function parseSceneSegments(sceneText: string, sceneStart: number): Scrip
   }
   flush()
   return segments
+}
+
+export function readSceneSegments(text: string, start: number, end: number, segments: Omit<ScriptSegment, 'text'>[]): ScriptSegment[] {
+  if (segments.some(segment => segment.speaker && mayBeLegacyCharacterCue(segment.speaker))) {
+    return parseSceneSegments(text.slice(start, end), start)
+  }
+  return segments.map(segment => ({ ...segment, text: text.slice(segment.start, segment.end) }))
 }
 
 function templateScript(mode: Exclude<ScriptMode, 'import'>, text: string): string {

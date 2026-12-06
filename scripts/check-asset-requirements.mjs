@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { parseScenes, classifyScriptLine, explicitCharacters } from '../server/script.ts'
+import { parseScenes, classifyScriptLine } from '../server/script.ts'
 import { extractAssetRequirements, reconcileCharacterRequirements } from '../server/asset-requirement-roles.ts'
 
 const serverUrl = process.argv[2] ?? ''
@@ -27,13 +27,14 @@ const prior = [
   { type: 'character', name: '乔叔在信纸上写下', sceneIds: [cueScenes[0].id] },
   { type: 'character', name: '小周', sceneIds: [cueScenes[0].id] },
 ]
-const repaired = reconcileCharacterRequirements(prior, new Map(cueScenes.map(s => [s.id, explicitCharacters(s.text)])))
+const repaired = reconcileCharacterRequirements(prior, { versionId: randomUUID(), scenes: cueScenes })
 const namesAndScenes = items => items.filter(i => i.type === 'character').map(i => [i.name, i.sceneIds]).sort()
 assert.deepEqual(namesAndScenes(repaired),
   namesAndScenes(extractAssetRequirements({ versionId: randomUUID(), scenes: cueScenes }).items))
 
 const script = [
-  '第1场：旧站台', '人物：林夏、乔叔', '林夏：这趟车什么时候开？🚉', '乔叔：天亮以后。', '',
+  '第1场：旧站台', '人物：林夏、乔叔', '环境声：窗外有雨声。', '屏幕文字：请稍候。', '00:04 镜头推近。',
+  '林夏：这趟车什么时候开？🚉', '乔叔：天亮以后。', '',
   '第2场：候车棚', '人物：林夏、阿塘', '阿塘：我留下来等。', '林夏：那我陪你。', '',
   '第3场：旧站台', '人物：乔叔', '乔叔：信放在门边。', '',
 ].join('\r\n')

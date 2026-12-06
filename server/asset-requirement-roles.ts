@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { HttpError } from './http.ts'
-import { characterFromCue } from './script.ts'
+import { mayBeLegacyCharacterCue } from './script.ts'
 
 export interface AssetScriptSource {
   versionId: string
@@ -21,7 +21,7 @@ export const assetRequirementProposalSchema = z.strictObject({
 export type AssetRequirementProposal = z.infer<typeof assetRequirementProposalSchema>
 type Requirement = z.infer<typeof itemSchema>
 
-const unresolved = /^(?:待定|待确定|待确认|待补充|待填写|待命名|尚未确定|未定|未指定|未填写|未设定|未命名|未提供|未注明|未说明|未知|不详|无|暂无|不适用|tbd|tba|unknown|unspecified|unnamed|none|null|n\/a)$/u
+const unresolved = /^(?:待定|待确定|待确认|待补充|待填写|待命名|尚未确定|未定|未指定|未填写|未设定|未命名|未提供|未注明|未说明|未知|不详|无|暂无|不适用|todo|tbd|tba|unknown|unspecified|unnamed|none|null|n\/a)$/u
 const ordinalScene = /^(?:第[０-９0-9零〇一二三四五六七八九十百]+(?:场次|场|幕)|(?:场次|场景|scene)[０-９0-9零〇一二三四五六七八九十百]+)$/u
 
 export function assetRequirementNameKey(name: string) {
@@ -29,31 +29,23 @@ export function assetRequirementNameKey(name: string) {
 }
 
 // Reconcile legacy inferred labels without changing the approved source or deleting its assets.
-export function reconcileCharacterRequirements(items: Requirement[], declaredByScene: Map<string, Set<string>>): Requirement[] {
-  if (!items.some(item => item.type === 'character' && characterFromCue(item.name) !== item.name)) return items
-  const corrected = new Map<string, Requirement>()
-  for (const item of items) {
-    for (const sceneId of item.sceneIds) {
-      const name = item.type === 'character' && !declaredByScene.get(sceneId)?.has(item.name)
-        ? characterFromCue(item.name) : item.name
-      if (!name) continue
-      const key = item.type + '/' + assetRequirementNameKey(name)
-      const prior = corrected.get(key)
-      if (!prior) corrected.set(key, { type: item.type, name, sceneIds: [sceneId] })
-      else if (!prior.sceneIds.includes(sceneId)) prior.sceneIds.push(sceneId)
-    }
-  }
-  return [...corrected.values()]
+export function reconcileCharacterRequirements(items: Requirement[], source: AssetScriptSource): Requirement[] {
+  return items.some(item => item.type === 'character' && mayBeLegacyCharacterCue(item.name))
+    ? extractAssetRequirements(source).items : items
 }
 
 function unresolvedName(type: Requirement['type'], key: string) {
-  const compact = key.replace(/[\s:_()[\]【】—–-]+/gu, '')
+  const compact = key.replace(/[\s:_()[\]【】—–-]+/gu, '').replace(/[.!?。…]+$/u, '')
   if (!compact || /^[.?。…·]+$/u.test(compact) || unresolved.test(compact)) return true
   const labels = type === 'location'
     ? /^(?:拍摄地点|场景地点|场景|地点|location|place|scene)|(?:拍摄地点|场景地点|场景|地点|location|place|scene)$/gu
     : /^(?:出场人物|出场角色|人物|角色|姓名|character|cast|name)|(?:出场人物|出场角色|人物|角色|姓名|character|cast|name)$/gu
   const detail = compact.replace(labels, '')
   return !detail || unresolved.test(detail) || (type === 'location' && ordinalScene.test(compact))
+}
+
+export function isPlaceholderLocation(location: string) {
+  return unresolvedName('location', assetRequirementNameKey(location))
 }
 
 export function extractAssetRequirements(source: AssetScriptSource): AssetRequirementProposal {
