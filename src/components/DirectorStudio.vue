@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, reactive, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Clapperboard, FileText, Layers3, Network, Plus, Save, X } from '@lucide/vue'
 import type {
   Asset, AssetType, AssetVersionReference, CreateShotInput, ManifestCompileInput, Project, ShotAssetBinding, ShotBindingConstraints,
@@ -29,6 +29,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   createShots: []
+  openScript: []
   createShot: [input: CreateShotInput]
   reorderShots: [input: ShotOrderInput]
   setShotArchived: [input: { shotId: string; archived: boolean }]
@@ -48,6 +49,7 @@ const selectedScriptVersionId = shallowRef('')
 const selectedSceneId = shallowRef('')
 const mode = shallowRef<'editor' | 'canvas'>('editor')
 const canvasOpened = shallowRef(false)
+const editorOpened = shallowRef(!props.startInCanvas)
 const canvasUnsaved = shallowRef(false)
 const canvasVersions = reactive(new Set<string>())
 const showArchived = shallowRef(false)
@@ -60,6 +62,8 @@ const usageRefresh = shallowRef(0)
 const reviewCandidate = shallowRef<ShotCandidate>()
 const editCandidate = shallowRef<ShotCandidate>()
 const drafts = reactive(new Map<string, UpdateShotInput>())
+const shotEditor = useTemplateRef<HTMLFormElement>('shotEditor')
+const directorHeading = useTemplateRef<HTMLHeadingElement>('directorHeading')
 
 const approvedVersion = computed(() =>
   props.project.versions.find((version) => version.id === props.project.approvedScriptId),
@@ -277,6 +281,7 @@ watch(() => props.project.id, () => {
   canvasVersions.clear()
   mode.value = 'editor'
   canvasOpened.value = false
+  editorOpened.value = !props.startInCanvas
   canvasUnsaved.value = false
   selectedShotId.value = ''
   selectedScriptVersionId.value = ''
@@ -411,17 +416,33 @@ function openCanvas() {
   mode.value = 'canvas'
 }
 
-watch(() => props.startInCanvas, startInCanvas => {
-  if (startInCanvas) openCanvas()
-}, { immediate: true })
+async function returnToCanvas() {
+  openCanvas()
+  await nextTick()
+  directorHeading.value?.focus({ preventScroll: true })
+  directorHeading.value?.scrollIntoView({ block: 'nearest' })
+}
 
-function openCanvasShot(shotId: string) {
+watch([() => props.startInCanvas, () => props.busy], ([startInCanvas, busy]) => {
+  if (startInCanvas && !busy && !canvasOpened.value) openCanvas()
+}, { immediate: true })
+watch(mode, value => {
+  if (value === 'editor') editorOpened.value = true
+}, { flush: 'sync' })
+
+async function openCanvasShot(shotId: string) {
   const shot = versionShots.value.find(entry => entry.id === shotId)
   if (!shot) return
+  const fromCanvas = mode.value === 'canvas'
   if (selectedSceneId.value) selectedSceneId.value = shot.sceneId
   if (shot.archivedAt) showArchived.value = true
   selectedShotId.value = shot.id
   mode.value = 'editor'
+  if (fromCanvas) {
+    await nextTick()
+    shotEditor.value?.focus({ preventScroll: true })
+    shotEditor.value?.scrollIntoView({ block: 'start' })
+  }
 }
 
 watch(() => props.focusShotId, async shotId => {
@@ -477,8 +498,8 @@ function toggleShotArchive() {
   <section class="director" aria-labelledby="director-heading">
     <header class="studio-header">
       <div>
-        <h1 id="director-heading">导演工作室</h1>
-        <p class="muted">把已批准的剧本拆成镜头，安排构图、运镜和出场资产。</p>
+        <h1 id="director-heading" ref="directorHeading" tabindex="-1">{{ mode === 'canvas' ? '分镜画布' : '导演工作室' }}</h1>
+        <p v-if="mode === 'editor'" class="muted">把已批准的剧本拆成镜头，安排构图、运镜和出场资产。</p>
       </div>
       <div v-if="activeScriptVersion || canCreate || manualVersion?.scenes.length" class="director-actions">
         <div v-if="activeScriptVersion" class="director-modes" role="group" aria-label="导演台视图">
@@ -498,9 +519,9 @@ function toggleShotArchive() {
       </div>
     </header>
 
-    <DirectorGenerationUsage :key="project.id" :project-id="project.id" :refresh-version="usageRefresh" />
+    <DirectorGenerationUsage v-if="mode === 'editor' && editorOpened" :key="project.id" :project-id="project.id" :refresh-version="usageRefresh" />
 
-    <div v-if="activeScriptVersion || styleOptions.length || project.defaultStyle" class="director-filters">
+    <div v-if="browsableVersions.length > 1 || (mode === 'editor' && (activeScriptVersion?.scenes.length || archivedShotCount || styleOptions.length || project.defaultStyle))" class="director-filters">
       <label v-if="browsableVersions.length > 1" class="script-filter">
         制作剧本
         <select :value="activeScriptVersionId" :disabled="busy" @change="chooseScriptVersion">
@@ -533,9 +554,10 @@ function toggleShotArchive() {
 
     <DirectorCanvas v-if="canvasOpened && activeScriptVersion" v-show="mode === 'canvas'" :key="activeScriptVersion.id"
       :project-id="project.id" :version-id="activeScriptVersion.id" :shots="versionShots" :assets="project.assets"
-      :active="mode === 'canvas'" :busy="busy" @open-shot="openCanvasShot" @unsaved="canvasUnsaved = $event" />
+      :can-create-shots="canCreate && activeScriptVersion.id === approvedVersion?.id"
+      :active="mode === 'canvas'" :busy="busy" @create-shots="createShots" @open-shot="openCanvasShot" @unsaved="canvasUnsaved = $event" />
 
-    <DirectorStoryState v-if="activeScriptVersion && storySceneId" v-show="mode === 'editor'" :key="activeScriptVersion.id"
+    <DirectorStoryState v-if="editorOpened && activeScriptVersion && storySceneId" v-show="mode === 'editor'" :key="activeScriptVersion.id"
       :version="activeScriptVersion" :scene-id="storySceneId" :events="project.storyEvents ?? []"
       :assets="project.assets" :can-record="activeScriptVersion.id === approvedVersion?.id" :busy="busy"
       :capture-snapshot="captureStorySnapshot" @record="emit('recordStoryEvent', $event)" />
@@ -561,21 +583,27 @@ function toggleShotArchive() {
     <div v-if="!selectedShot || !draft" v-show="mode === 'editor'" class="director-empty">
       <Clapperboard :size="35" aria-hidden="true" />
       <h2>{{ selectedSceneId ? '此场次暂无可见镜头' : '暂无可见镜头' }}</h2>
-      <p v-if="!activeScriptVersion" class="muted">在编剧工作室批准剧本后，即可创建镜头。</p>
+      <template v-if="!activeScriptVersion">
+        <p class="muted">批准剧本后，即可创建镜头并打开画布。</p>
+        <button type="button" class="button primary" :disabled="busy" @click="emit('openScript')">去准备剧本</button>
+      </template>
       <p v-else-if="archivedShotCount && !showArchived" class="muted">开启「显示已归档」可查看历史镜头。</p>
     </div>
 
-    <template v-else>
+    <template v-else-if="editorOpened">
       <DirectorShotStrip v-show="mode === 'editor'"
         :project-id="project.id" :shots="visibleShots" :shot-numbers="shotNumbers" :selected-id="selectedShot.id" :compiled-shot-ids="compiledShotIds"
         :dirty-shot-ids="dirtyShotIds" :previews-by-shot="previewsByShot" :busy="busy" @select="selectedShotId = $event"
       />
 
       <div v-show="mode === 'editor'" class="director-grid">
-        <form class="director-editor" @submit.prevent="saveShot" @input="formError = ''">
+        <form ref="shotEditor" tabindex="-1" class="director-editor" @submit.prevent="saveShot" @input="formError = ''">
           <header class="editor-header">
             <div><Clapperboard :size="18" aria-hidden="true" /><h2>{{ selectedShot.archivedAt ? '归档镜头' : '镜头编辑' }}</h2></div>
             <div class="director-actions">
+              <button v-if="canvasOpened" type="button" class="button secondary" :disabled="busy" @click="returnToCanvas">
+                <Network :size="15" aria-hidden="true" /> 返回画布
+              </button>
               <template v-if="!selectedShot.archivedAt">
                 <button type="button" class="button secondary" :disabled="busy || !orderNeighbors.before" @click="moveSelectedShot(orderNeighbors.before)">
                   <ArrowUp :size="15" aria-hidden="true" /> 上移

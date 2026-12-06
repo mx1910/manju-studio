@@ -9,6 +9,8 @@ const props = defineProps<{
   description?: string
   selected: boolean
   archived?: boolean
+  canOpen: boolean
+  shotNumber?: number
   projectId: string
   production?: CanvasProductionItem[]
 }>()
@@ -31,16 +33,16 @@ function openShot() {
 <template>
   <article class="canvas-node" :class="[`is-${node.kind}`, { 'is-selected': selected }]" :aria-label="title">
     <Handle type="target" :position="Position.Left" />
-    <div class="canvas-node-grip">
+    <div class="canvas-node-label">
       <component :is="icons[node.kind]" :size="15" aria-hidden="true" />
-      <span>{{ archived ? '已归档' : labels[node.kind] }}</span>
+      <span>{{ archived ? '已归档' : shotNumber ? `第 ${shotNumber} 镜` : labels[node.kind] }}</span>
     </div>
-    <strong>{{ title }}</strong>
+    <strong class="canvas-node-title" :title="title">{{ title }}</strong>
     <p v-if="description" :class="{ 'has-production': production?.length }">{{ description }}</p>
     <div v-if="production?.length" class="canvas-production nodrag">
       <div v-for="item in production" :key="item.kind" class="canvas-output">
         <a v-if="item.mediaId && item.kind === 'image'" :href="resultUrl(item)" target="_blank" rel="noopener noreferrer" @click.stop>
-          <img :src="resultUrl(item)" :alt="item.official ? '正式图片' : '候选图片'" loading="lazy">
+          <img :src="resultUrl(item)" :alt="item.official ? '正式图片' : '候选图片'" decoding="async" loading="lazy">
         </a>
         <div>
           <span>{{ item.kind === 'image' ? '图片' : '视频' }} · {{ states[item.state] }}</span>
@@ -50,7 +52,7 @@ function openShot() {
         </div>
       </div>
     </div>
-    <button v-if="node.kind === 'shot'" type="button" class="nodrag canvas-open-shot" @click.stop="openShot">打开镜头</button>
+    <button v-if="node.kind === 'shot'" type="button" class="nodrag canvas-open-shot" :disabled="!canOpen" @click.stop="openShot">打开镜头</button>
     <Handle type="source" :position="Position.Right" />
   </article>
 </template>
@@ -65,13 +67,15 @@ function openShot() {
   border-radius: 10px;
   background: var(--panel);
   color: var(--ink);
+  cursor: grab;
   overflow-wrap: anywhere;
 }
+.canvas-node:active { cursor: grabbing; }
 .canvas-node.is-selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.canvas-node-grip { display: flex; align-items: center; gap: 6px; color: var(--accent); cursor: grab; font-size: 12px; }
-.is-note .canvas-node-grip { color: #e7b765; }
-.is-asset .canvas-node-grip { color: #a4c597; }
-.canvas-node strong { font-size: 14px; }
+.canvas-node-label { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 12px; }
+.is-note .canvas-node-label { color: #e7b765; }
+.is-asset .canvas-node-label { color: #a4c597; }
+.canvas-node-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .canvas-node p {
   display: -webkit-box;
   margin: 0;
@@ -84,15 +88,17 @@ function openShot() {
 }
 .canvas-open-shot {
   justify-self: start;
-  padding: 0;
+  min-height: 25px;
+  padding: 3px 6px;
   border: 0;
-  background: transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent);
   cursor: pointer;
   font: inherit;
   font-size: 12px;
 }
-.canvas-open-shot:hover, .canvas-open-shot:focus-visible { text-decoration: underline; }
+.canvas-open-shot:hover, .canvas-open-shot:focus-visible { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .canvas-node p.has-production { -webkit-line-clamp: 1; }
 .canvas-production { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 11px; }
 .canvas-output { display: flex; gap: 4px; align-items: center; }

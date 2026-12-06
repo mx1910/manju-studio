@@ -128,10 +128,8 @@ function startCreative(mode: CreativeStarter, seed?: string) {
 async function openWorkspaceProject(id: string, destination?: ProjectPage) {
   if (!confirmLeave()) return
   const fromCanvasLibrary = page.value === 'canvases' && destination === 'director'
+  directorStart.value = fromCanvasLibrary ? 'canvas' : 'editor'
   await openProject(id, destination)
-  if (project.value?.id === id && page.value === 'director') {
-    directorStart.value = fromCanvasLibrary ? 'canvas' : 'editor'
-  }
 }
 
 function leaveAccount() {
@@ -360,6 +358,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           @set-archived="setAssetArchived" @upload-media="uploadMedia" />
         <DirectorStudio v-if="page === 'director'" :key="project.id" :project="project" :busy="busy" :capture-story-snapshot="captureStorySnapshot"
           :focus-shot-id="focusedShot" :start-in-canvas="directorStart === 'canvas'" :text-model="activeTextModel"
+          @open-script="navigateTo(project.shortFilm ? 'short-film' : project.mode === 'agent' ? 'agent' : 'script')"
           @create-shots="createShots" @create-shot="createManualShot" @reorder-shots="reorderShots" @set-shot-archived="setShotArchived"
           @set-default-style="setDefaultStyle" @update-shot="updateShot" @compile-manifest="compileManifest" @create-preview="createPreview"
           @record-story-event="recordStoryEvent" @canvas-unsaved="canvasUnsaved = $event" />

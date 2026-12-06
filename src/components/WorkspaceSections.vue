@@ -21,7 +21,7 @@ const emit = defineEmits<{
 
 const sections = {
   skills: { label: 'Skill', description: '选择创作模板，在灵感页修改提示词后开始创作。', icon: Puzzle },
-  canvases: { label: '画布', description: '打开作品的分镜画布，排布镜头并关联角色、场景和道具。', icon: LayoutDashboard },
+  canvases: { label: '画布', description: '打开作品的分镜画布，查找镜头、排布节点和记录便签。', icon: LayoutDashboard },
   works: { label: '作品', description: '继续制作项目，或查看已归档的作品。', icon: Shapes },
   'asset-library': { label: '资产', description: '选择一部作品，管理它的角色、场景、道具和参考素材。', icon: Folder },
 } as const

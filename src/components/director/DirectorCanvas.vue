@@ -4,10 +4,11 @@ import { Background } from '@vue-flow/background'
 import { MarkerType, VueFlow, useVueFlow } from '@vue-flow/core'
 import type { Connection, CoordinateExtent, Node, NodeChange, ViewportTransform } from '@vue-flow/core'
 import { MiniMap } from '@vue-flow/minimap'
-import { Crosshair, Layers3, LayoutGrid, RefreshCw, Save, StickyNote, Trash2 } from '@lucide/vue'
+import { Crosshair, Layers3, LayoutGrid, Map as MapIcon, Minus, Plus, RefreshCw, Save, StickyNote, Trash2 } from '@lucide/vue'
 import type { Asset, CanvasProductionItem, DirectorCanvasBoard, DirectorCanvasNode, Shot } from '../../../shared/domain.js'
 import { ApiError, api } from '../../api'
 import { arrangeCanvas } from '../../toonflow/arrangeCanvas'
+import DirectorCanvasNavigator from './DirectorCanvasNavigator.vue'
 import DirectorCanvasNodeCard from './DirectorCanvasNode.vue'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
@@ -18,10 +19,11 @@ const props = defineProps<{
   versionId: string
   shots: Shot[]
   assets: Asset[]
+  canCreateShots: boolean
   active: boolean
   busy: boolean
 }>()
-const emit = defineEmits<{ openShot: [shotId: string]; unsaved: [value: boolean] }>()
+const emit = defineEmits<{ openShot: [shotId: string]; createShots: []; unsaved: [value: boolean] }>()
 
 const flowId = `director-${props.projectId}-${props.versionId}`
 const flow = useVueFlow({ id: flowId })
@@ -30,7 +32,10 @@ const abort = new AbortController()
 const coordinateLimit = 1_000_000
 const nodeLimit = 1500
 const edgeLimit = 3000
+const largeBoardThreshold = 32
 const noteLimit = 1000
+const minZoom = 0.1
+const maxZoom = 4
 const initialViewport = { x: 32, y: 32, zoom: 1 }
 const nodeExtent: CoordinateExtent = [[-coordinateLimit, -coordinateLimit], [coordinateLimit, coordinateLimit]]
 const edgeOptions = { markerEnd: MarkerType.ArrowClosed }
@@ -45,15 +50,23 @@ const dirty = shallowRef(false)
 const conflict = shallowRef(false)
 const error = shallowRef('')
 const assetChoice = shallowRef('')
+const miniMapPreference = shallowRef<boolean>()
 const production = shallowRef(new Map<string, CanvasProductionItem[]>())
 const productionLoading = shallowRef(false)
 const productionError = shallowRef('')
 let productionRequest: AbortController | undefined
 let productionTimer: number | undefined
-const editEnabled = computed(() => props.active && ready.value && revision.value !== undefined
-  && !props.busy && !loading.value && !saving.value && !arranging.value)
+let fitOnFirstOpen = false
+const viewEnabled = computed(() => props.active && ready.value && revision.value !== undefined
+  && !loading.value && !saving.value && !arranging.value)
+const editEnabled = computed(() => viewEnabled.value && !props.busy)
+const canSave = computed(() => editEnabled.value && !conflict.value
+  && (dirty.value || !sameViewport(flow.viewport.value, savedViewport.value)))
+const zoom = computed(() => flow.viewport.value.zoom)
+const zoomPercent = computed(() => Math.round(zoom.value * 100))
 const endpoint = `/projects/${encodeURIComponent(props.projectId)}/canvas/${encodeURIComponent(props.versionId)}`
 const shotsById = computed(() => new Map(props.shots.map(shot => [shot.id, shot])))
+const shotNumbers = computed(() => new Map(props.shots.filter(shot => !shot.archivedAt).map((shot, index) => [shot.id, index + 1])))
 const assetsById = computed(() => new Map(props.assets.map(asset => [asset.id, asset])))
 const assetOptions = computed(() => props.assets.filter(asset => !asset.archivedAt)
   .flatMap(asset => asset.versions.flatMap((version, index) =>
@@ -66,12 +79,19 @@ const selectedNodes = computed(() => flow.getSelectedNodes.value.filter(node => 
   return kind === 'asset' || kind === 'note'
 }))
 const selectedEdges = computed(() => flow.getSelectedEdges.value)
+const activeShotId = computed(() => {
+  const selected = flow.getSelectedNodes.value
+  const node = selected.length === 1 ? canvasData(selected[0]) : undefined
+  return node?.kind === 'shot' ? node.shotId : undefined
+})
 const selectedNote = computed(() => {
   if (selectedNodes.value.length !== 1 || selectedEdges.value.length) return
   const note = canvasData(selectedNodes.value[0])
   if (note?.kind === 'note') return note
 })
 const nodeCount = computed(() => flow.getNodes.value.length)
+const largeBoard = computed(() => nodeCount.value > largeBoardThreshold)
+const showMiniMap = computed(() => miniMapPreference.value ?? !largeBoard.value)
 const status = computed(() => {
   if (saving.value) return '正在保存画布…'
   if (arranging.value) return '正在整理节点…'
@@ -89,7 +109,7 @@ function canvasData(node: { data?: unknown }) {
 function flowNode(node: DirectorCanvasNode): Node<DirectorCanvasNode> {
   return {
     id: node.id, type: 'studio', position: { x: node.x, y: node.y },
-    data: node, deletable: node.kind !== 'shot', dragHandle: '.canvas-node-grip',
+    data: node, deletable: node.kind !== 'shot',
   }
 }
 
@@ -166,22 +186,25 @@ async function refreshProduction() {
   }
 }
 
-async function applyBoard(board: DirectorCanvasBoard) {
+async function applyBoard(board: DirectorCanvasBoard, preserveView: boolean) {
+  const nodeSelection = new Set(preserveView ? flow.getSelectedNodes.value.map(node => node.id) : [])
+  const edgeSelection = new Set(preserveView ? flow.getSelectedEdges.value.map(edge => edge.id) : [])
+  if (!preserveView) fitOnFirstOpen = board.revision === 0
   revision.value = board.revision
   savedViewport.value = board.viewport
-  flow.setNodes(board.nodes.map(flowNode))
-  flow.setEdges(board.edges)
-  if (ready.value) await flow.setViewport(board.viewport)
+  flow.setNodes(board.nodes.map(node => ({ ...flowNode(node), selected: nodeSelection.has(node.id) })))
+  flow.setEdges(board.edges.map(edge => ({ ...edge, selected: edgeSelection.has(edge.id) })))
+  if (ready.value && !preserveView) await flow.setViewport(board.viewport)
   dirty.value = false
   conflict.value = false
 }
 
-async function loadBoard() {
+async function loadBoard(preserveView = false) {
   if (loading.value || saving.value || arranging.value) return
   loading.value = true
   error.value = ''
   try {
-    await applyBoard(await api<DirectorCanvasBoard>(endpoint, { signal: abort.signal }))
+    await applyBoard(await api<DirectorCanvasBoard>(endpoint, { signal: abort.signal }), preserveView)
   } catch (cause) {
     if (!abort.signal.aborted) error.value = cause instanceof ApiError ? cause.message : '暂时无法加载画布，请重试。'
   } finally {
@@ -190,7 +213,7 @@ async function loadBoard() {
 }
 
 async function saveBoard() {
-  if (!editEnabled.value || !dirty.value || conflict.value || revision.value === undefined) return
+  if (!canSave.value || revision.value === undefined) return
   const nodes: DirectorCanvasNode[] = []
   for (const node of flow.getNodes.value) {
     const data = canvasData(node)
@@ -214,7 +237,7 @@ async function saveBoard() {
     const board = await api<DirectorCanvasBoard>(endpoint, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: abort.signal,
     })
-    await applyBoard(board)
+    await applyBoard(board, true)
   } catch (cause) {
     if (abort.signal.aborted) return
     conflict.value = cause instanceof ApiError && cause.status === 409
@@ -228,13 +251,41 @@ async function saveBoard() {
 async function initialize() {
   ready.value = true
   await flow.setViewport(savedViewport.value)
+  await fitInitialView()
 }
 
-function changeViewport(viewport: ViewportTransform) {
-  if (!editEnabled.value || sameViewport(viewport, savedViewport.value)) return
-  dirty.value = true
+function boundViewport(viewport: ViewportTransform) {
+  if (!viewEnabled.value) return
   const bounded = viewportWithLimit(viewport)
   if (!sameViewport(viewport, bounded)) void flow.setViewport(bounded)
+}
+
+async function fitInitialView() {
+  if (!fitOnFirstOpen || !ready.value || !props.active) return
+  fitOnFirstOpen = false
+  if (!await flow.fitView({ padding: 0.18, maxZoom: 1 })) fitOnFirstOpen = true
+}
+
+function clearSelection() {
+  flow.removeSelectedNodes(flow.getSelectedNodes.value)
+  flow.removeSelectedEdges(flow.getSelectedEdges.value)
+}
+
+function selectShot(shotId: string) {
+  const node = flow.findNode(shotId)
+  if (!viewEnabled.value || !node) return false
+  clearSelection()
+  flow.addSelectedNodes([node])
+  return true
+}
+
+async function locateShot(shotId: string) {
+  if (!selectShot(shotId)) return
+  await flow.fitView({ nodes: [shotId], padding: 0.25, maxZoom: 1.15 })
+}
+
+function openShot(shotId: string) {
+  if (viewEnabled.value && (activeShotId.value === shotId || selectShot(shotId))) emit('openShot', shotId)
 }
 
 function moveNodes(changes: NodeChange[]) {
@@ -263,8 +314,7 @@ function addAsset() {
 }
 
 function addNode(node: DirectorCanvasNode) {
-  flow.removeSelectedNodes(flow.getSelectedNodes.value)
-  flow.removeSelectedEdges(flow.getSelectedEdges.value)
+  clearSelection()
   flow.addNodes(flowNode(node))
   const added = flow.findNode(node.id)
   if (added) flow.addSelectedNodes([added])
@@ -295,7 +345,7 @@ function removeSelected() {
 }
 
 async function fitCanvas() {
-  if (editEnabled.value && nodeCount.value) await flow.fitView({ padding: 0.18 })
+  if (viewEnabled.value && nodeCount.value) await flow.fitView({ padding: 0.18, maxZoom: 1 })
 }
 
 async function organize() {
@@ -320,6 +370,7 @@ function addNewShotNodes() {
   const nodes = flow.getNodes.value
   const nodeIds = new Set(nodes.map(node => node.id))
   const missing = props.shots.filter(shot => !nodeIds.has(shot.id))
+  if (!missing.length) return
   const top = nodes.reduce((bottom, node) => Math.max(bottom, node.position.y + 170), 0)
   flow.addNodes(missing.map((shot, index) => flowNode({
     id: shot.id, kind: 'shot', shotId: shot.id,
@@ -328,7 +379,10 @@ function addNewShotNodes() {
 }
 
 watch(dirty, value => emit('unsaved', value), { flush: 'sync' })
-watch(flow.viewport, changeViewport)
+watch(flow.viewport, boundViewport)
+watch(() => props.shots, () => {
+  if (props.active && revision.value !== undefined) addNewShotNodes()
+})
 watch(() => props.active, async active => {
   if (!active) {
     stopProduction()
@@ -337,7 +391,7 @@ watch(() => props.active, async active => {
   void refreshProduction()
   await nextTick()
   if (dirty.value) addNewShotNodes()
-  else await loadBoard()
+  else await loadBoard(revision.value !== undefined)
 }, { immediate: true })
 window.addEventListener('beforeunload', warnOnExit)
 onBeforeUnmount(() => {
@@ -372,10 +426,7 @@ onBeforeUnmount(() => {
         <button type="button" class="button secondary" :disabled="!editEnabled || nodeCount < 2" @click="organize">
           <LayoutGrid :size="16" aria-hidden="true" /> 整理节点
         </button>
-        <button type="button" class="button secondary" :disabled="!editEnabled || !nodeCount" @click="fitCanvas">
-          <Crosshair :size="16" aria-hidden="true" /> 适应视图
-        </button>
-        <button type="button" class="button primary" :disabled="!editEnabled || !dirty || conflict" @click="saveBoard">
+        <button type="button" class="button primary" :disabled="!canSave" @click="saveBoard">
           <Save :size="16" aria-hidden="true" /> 保存画布
         </button>
       </div>
@@ -384,25 +435,53 @@ onBeforeUnmount(() => {
     <div v-if="status || error" class="canvas-feedback">
       <p v-if="status" class="muted" role="status">{{ status }}</p>
       <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
-      <button v-if="conflict || (revision === undefined && error)" type="button" class="button secondary" :disabled="loading || saving" @click="loadBoard">
+      <button v-if="conflict || (revision === undefined && error)" type="button" class="button secondary" :disabled="loading || saving" @click="loadBoard()">
         <RefreshCw :size="16" aria-hidden="true" /> {{ conflict ? '放弃本地改动并载入最新画布' : '重新载入画布' }}
       </button>
     </div>
-    <div ref="frame" class="canvas-frame">
-      <VueFlow :id="flowId" :default-viewport="initialViewport" :min-zoom="0.1" :max-zoom="4"
-        :node-extent="nodeExtent" :delete-key-code="null" :default-edge-options="edgeOptions"
-        :nodes-draggable="editEnabled" :nodes-connectable="editEnabled" :pan-on-drag="editEnabled"
-        :zoom-on-scroll="editEnabled" :zoom-on-pinch="editEnabled" :zoom-on-double-click="false"
-        @init="initialize" @nodes-change="moveNodes" @connect="connect">
-        <template #node-studio="{ data, selected }">
-          <DirectorCanvasNodeCard :node="data" :title="nodeTitle(data)" :description="nodeDescription(data)"
-            :selected="selected" :archived="isArchivedShot(data)" :project-id="projectId"
-            :production="data.kind === 'shot' ? production.get(data.shotId) : undefined" @open-shot="emit('openShot', $event)" />
-        </template>
-        <Background :gap="22" :size="1" />
-        <MiniMap v-if="nodeCount" :pannable="editEnabled" :zoomable="editEnabled" :width="144" :height="92" />
-      </VueFlow>
-      <p v-if="!loading && revision !== undefined && !nodeCount" class="canvas-empty muted">当前画布没有节点。</p>
+    <div class="canvas-workspace">
+      <DirectorCanvasNavigator class="canvas-navigator" :shots="shots" :active-shot-id="activeShotId" :disabled="!viewEnabled"
+        @locate-shot="locateShot" @open-shot="openShot">
+        <button v-if="canCreateShots" type="button" class="button secondary" :disabled="!editEnabled" @click="emit('createShots')">
+          <Plus :size="16" aria-hidden="true" /> 从剧本创建镜头
+        </button>
+      </DirectorCanvasNavigator>
+      <div ref="frame" class="canvas-frame">
+        <VueFlow :id="flowId" :default-viewport="initialViewport" :min-zoom="minZoom" :max-zoom="maxZoom"
+          :node-extent="nodeExtent" :delete-key-code="null" :default-edge-options="edgeOptions"
+          :nodes-draggable="editEnabled" :nodes-connectable="editEnabled" :pan-on-drag="viewEnabled"
+          :zoom-on-scroll="viewEnabled" :zoom-on-pinch="viewEnabled" :zoom-on-double-click="false"
+          @init="initialize" @nodes-initialized="fitInitialView" @nodes-change="moveNodes" @connect="connect">
+          <template #node-studio="{ data, selected }">
+            <DirectorCanvasNodeCard :node="data" :title="nodeTitle(data)" :description="nodeDescription(data)"
+              :selected="selected" :archived="isArchivedShot(data)" :project-id="projectId"
+              :can-open="viewEnabled"
+              :shot-number="data.kind === 'shot' ? shotNumbers.get(data.shotId) : undefined"
+              :production="data.kind === 'shot' ? production.get(data.shotId) : undefined" @open-shot="openShot" />
+          </template>
+          <Background :gap="22" :size="1" pattern-color="var(--line)" />
+          <MiniMap v-if="nodeCount && showMiniMap" :pannable="viewEnabled" :zoomable="viewEnabled" :width="128" :height="88" />
+        </VueFlow>
+        <p v-if="!loading && revision !== undefined && !nodeCount" class="canvas-empty muted">当前画布没有节点。</p>
+        <div v-if="nodeCount" class="canvas-view-controls" role="group" aria-label="画布视图">
+          <button type="button" class="icon-button" aria-label="缩小画布" title="缩小画布"
+            :disabled="!viewEnabled || zoom <= minZoom" @click="flow.zoomOut()">
+            <Minus :size="16" aria-hidden="true" />
+          </button>
+          <span class="canvas-zoom" aria-label="画布缩放比例">{{ zoomPercent }}%</span>
+          <button type="button" class="icon-button" aria-label="放大画布" title="放大画布"
+            :disabled="!viewEnabled || zoom >= maxZoom" @click="flow.zoomIn()">
+            <Plus :size="16" aria-hidden="true" />
+          </button>
+          <button type="button" class="icon-button canvas-fit" :disabled="!viewEnabled" aria-label="适应视图" title="适应视图" @click="fitCanvas">
+            <Crosshair :size="16" aria-hidden="true" />
+          </button>
+          <button type="button" class="icon-button canvas-map-toggle" :disabled="!viewEnabled" aria-label="小地图" title="小地图"
+            :aria-pressed="showMiniMap" @click="miniMapPreference = !showMiniMap">
+            <MapIcon :size="16" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
     </div>
     <div v-if="selectedNote || selectedNodes.length || selectedEdges.length" class="canvas-selection">
       <label v-if="selectedNote">便签内容
@@ -416,23 +495,51 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.director-canvas { display: grid; gap: 12px; min-width: 0; }
+.director-canvas {
+  --director-canvas-height: clamp(380px, 69vh, 820px);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  container-type: inline-size;
+}
 .canvas-toolbar, .canvas-actions, .canvas-asset-picker, .canvas-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .canvas-toolbar { justify-content: space-between; }
 .canvas-asset-label { font-size: 12px; }
 .canvas-asset-picker select { width: auto; min-width: 135px; max-width: min(240px, 65vw); }
 .canvas-feedback p { margin: 0; }
+.canvas-workspace {
+  display: grid;
+  grid-template-columns: minmax(175px, 215px) minmax(0, 1fr);
+  grid-template-rows: var(--director-canvas-height);
+  gap: 10px;
+}
 .canvas-frame {
   position: relative;
-  height: clamp(380px, 68vh, 820px);
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--panel);
+  border-radius: 10px;
+  background: var(--shell);
 }
 .canvas-frame :deep(.vue-flow) { --vf-connection-path: var(--accent); --vf-edge: var(--muted); --vf-handle: var(--accent); }
 .canvas-frame :deep(.vue-flow__minimap) { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; }
+.canvas-view-controls {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 2px 12px #0004;
+}
+.canvas-view-controls .icon-button { width: 34px; height: 34px; }
+.canvas-zoom { min-width: 42px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.canvas-view-controls .canvas-fit { margin-left: 3px; border-left: 1px solid var(--line); border-radius: 0 6px 6px 0; }
+.canvas-map-toggle[aria-pressed='true'] { color: var(--accent); }
 .canvas-empty { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; pointer-events: none; }
 .canvas-selection {
   display: flex;
@@ -444,4 +551,11 @@ onBeforeUnmount(() => {
   border-radius: 10px;
 }
 .canvas-selection label { display: grid; flex: 1 0 min(100%, 240px); gap: 5px; }
+@container (max-width: 680px) {
+  .canvas-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto var(--director-canvas-height); }
+  .canvas-navigator { max-height: clamp(170px, 35vh, 240px); }
+}
+@container (max-width: 440px) {
+  .canvas-map-toggle, .canvas-frame :deep(.vue-flow__minimap) { display: none; }
+}
 </style>

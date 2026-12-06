@@ -18,7 +18,7 @@ const sections = {
 const current = computed(() => sections[props.section])
 const isWorks = computed(() => props.section === 'works')
 const list = computed(() => {
-  if (props.section === 'canvases') return props.projects.filter(project => project.mode !== 'series')
+  if (props.section === 'canvases') return props.projects.filter(({ mode }) => mode !== 'series' && mode !== 'image' && mode !== 'video')
   return isWorks.value && showArchived.value ? props.archivedProjects : props.projects
 })
 const normalize = (value: string) => value.trim().normalize('NFKC').toLocaleLowerCase('zh-CN')
