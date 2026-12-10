@@ -11,6 +11,7 @@ const props = defineProps<{
   shot: Shot
   kind: 'image' | 'video'
   busy: boolean
+  textModel?: string
   keyframe?: CanvasProductionItem
   official?: CanvasProductionItem
 }>()
@@ -69,6 +70,8 @@ function findCurrentManifest(project: Project): ShotManifest | undefined {
     && (!project.shotRevisionIds || manifest.shotRevisionId === project.shotRevisionIds[shot.id])
     && manifest.generation?.kind === props.kind && manifest.generation.sourceImage?.mediaId === targetFrame
     && manifest.source.scriptVersionId === shot.scriptVersionId && manifest.source.sceneId === shot.sceneId
+    && (!props.textModel || manifest.shotDirection)
+    && JSON.stringify(manifest.creativeIntent) === JSON.stringify(project.shortFilm?.creativeIntent)
     && manifest.projectStyle?.assetId === style?.assetId && manifest.projectStyle?.versionId === style?.versionId
     && manifest.stateSnapshot?.appliedSequences.length === sequences.length
     && manifest.stateSnapshot.appliedSequences.every((value, index) => value === sequences[index])
@@ -85,7 +88,7 @@ async function prepare() {
   try {
     const project = await api<Project>(`/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shotId)}/manifests`, {
       ...json('POST', { kind: props.kind, ...(useApprovedImage ? { useApprovedImage: true } : {}) }),
-      signal: AbortSignal.any([pending.signal, AbortSignal.timeout(15_000)]),
+      signal: pending.signal,
     })
     if (pending.signal.aborted) return
     if (project.id !== projectId) throw new Error('返回的生成清单与当前项目不一致。')

@@ -11,6 +11,7 @@ import { HttpError } from './http.ts'
 import { imageModelOptions } from './image-provider.ts'
 import { isLocalVideoAvailable, localVideoModelId, localVideoProviderId, maxLocalVideoSeconds } from './local-video-provider.ts'
 import { verifyShotManifestHash } from './shot-manifest.ts'
+import { textModelActive } from './text-model.ts'
 import { readPinnedVideoSource } from './video-source.ts'
 
 const uuid = z.uuid().transform((value) => value.toLowerCase())
@@ -24,7 +25,7 @@ const approvalInput = planQuery.extend({
   requestId: uuid,
 })
 type PlanScope = { projectId: string; shotId: string; manifestId: string; accountId: string }
-type ManifestRow = { snapshot: ShotManifest; sha256: string; snapshot_version: number; archived: boolean; available_units: string }
+type ManifestRow = { snapshot: ShotManifest; sha256: string; snapshot_version: number; archived: boolean; short_film: boolean; available_units: string }
 type GenerationKind = 'image' | 'video'
 const generationLabels = { image: '图片', video: '视频' }
 
@@ -42,6 +43,7 @@ async function readGenerationPlan(
   const { rows: [entry] } = await database.query<ManifestRow>(`
     SELECT manifest.snapshot, manifest.sha256, manifest.snapshot_version,
            shot.archived_at IS NOT NULL AS archived,
+           EXISTS (SELECT 1 FROM manju_domain.short_film_briefs brief WHERE brief.project_id = manifest.project_id) AS short_film,
            COALESCE(budget.available_units, 0)::text AS available_units
     FROM manju_domain.generation_manifests manifest
     JOIN public.projects project ON project.id = manifest.project_id AND project.owner_id = $4
@@ -66,24 +68,32 @@ async function readGenerationPlan(
 
   const { aspect, seed, durationSeconds } = snapshot.generation.parameters
   const references = await readGenerationReferences(database, snapshot, snapshot.referenceMedia)
+  const sourceImage = kind === 'video' ? snapshot.generation.sourceImage : undefined
+  const attachedReferences = sourceImage ? [] : references
   const common = {
-    manifestId, manifestHash: entry.sha256, aspect, seed, referenceCount: references.length, references,
+    manifestId, manifestHash: entry.sha256, aspect, seed, referenceCount: attachedReferences.length, references: attachedReferences,
     availableUnits: entry.available_units,
   }
-  if (kind === 'image') return { ...common, models: imageModelOptions({ aspect, seed, references }) }
+  const requireDirection = (models: ShotImagePlan['models']) => {
+    if (!entry.short_film || snapshot.shotDirection || snapshot.generation?.purpose === 'standalone') return models
+    const reason = textModelActive ? '请重新准备本镜的生成清单，先核对分镜意图。' : '请配置文本模型后重新准备生成，让片场先核对分镜意图。'
+    return models.map(model => model.providerId === 'local' ? model : {
+      ...model, estimatedUnits: null, incompatibilities: [...model.incompatibilities, reason],
+    })
+  }
+  if (kind === 'image') return { ...common, models: requireDirection(imageModelOptions({ aspect, seed, references })) }
 
-  const sourceImage = snapshot.generation.sourceImage
-  if (sourceImage) await readPinnedVideoSource(database, snapshot, sourceImage, false)
+  const pinnedSource = sourceImage && await readPinnedVideoSource(database, snapshot, sourceImage, false)
   const supportedDuration = Number.isSafeInteger(durationSeconds) && durationSeconds >= 1 && durationSeconds <= maxLocalVideoSeconds
   return {
     ...common, durationSeconds,
     ...(sourceImage ? { sourceImage } : {}),
-    models: [...(isLocalVideoAvailable() ? [{
+    models: requireDirection([...(isLocalVideoAvailable() ? [{
       providerId: localVideoProviderId, providerName: '本地预览', modelId: localVideoModelId,
       modelName: sourceImage ? '本地首帧演示短片' : '本地演示短片',
       incompatibilities: supportedDuration ? [] : [`本地演示短片支持 1 至 ${maxLocalVideoSeconds} 秒。`],
       estimatedUnits: supportedDuration ? 0 : null,
-    }] : []), ...agnesVideoModelOptions({ aspect, seed, durationSeconds, references, sourceImage })],
+    }] : []), ...agnesVideoModelOptions({ aspect, seed, durationSeconds, references, sourceImage, hasHostedFrame: Boolean(pinnedSource?.hostedUrl) })]),
   }
 }
 

@@ -4,7 +4,7 @@ import type { ShotGenerationReference, ShotManifest } from '../shared/domain.ts'
 import { configuredImageModel, generateAgnesImage } from './agnes-image-provider.ts'
 import { signedAgnesMediaUrl } from './agnes-media.ts'
 import {
-  agnesVideoModelOptions, agnesVideoReferences, downloadAgnesVideo, readAgnesVideoStatus, submitAgnesVideo,
+  AgnesFrameUnavailable, agnesVideoModelOptions, agnesVideoReferences, downloadAgnesVideo, readAgnesVideoStatus, submitAgnesVideo,
 } from './agnes-video-provider.ts'
 import { AgnesHttpError, AgnesOutputError, agnesVideoPollWindowMs, imageModelConfig, isAgnesSubmissionRefused, videoModelConfigs } from './agnes.ts'
 import type { MediaModelConfig } from './agnes.ts'
@@ -72,6 +72,7 @@ async function handleSubmissionError(job: ClaimedJob, error: unknown) {
 
 async function executeImage(job: ClaimedJob, manifest: ApprovedManifest, reservedUnits: number) {
   if (!imageModelConfig) return failBeforeSubmission(job)
+  const imageBaseUrl = imageModelConfig.baseUrl
   let locked: Awaited<ReturnType<typeof lockedImageBytes>>
   try {
     const references = await readGenerationReferences(pool, manifest, manifest.referenceMedia)
@@ -85,18 +86,24 @@ async function executeImage(job: ClaimedJob, manifest: ApprovedManifest, reserve
   }
   await renewProviderSubmissionLease(job, imageLeaseMs)
   let image: ReturnType<typeof prepareImage>
+  let hostedUrl: string | undefined
   try {
     const result = await generateAgnesImage({
       requestId: job.jobId, modelId: configuredImageModel.id, manifest, references: locked,
     }, AbortSignal.timeout(imageRequestMs))
     const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[result.mime]
     image = prepareImage(`shot-${job.shotId}-model.${extension}`, result.bytes)
+    hostedUrl = result.hostedUrl
     if (image.metadata.mime !== result.mime) throw new Error('Agnes image result format differs from its metadata.')
   } catch (error) {
     return handleSubmissionError(job, error)
   }
   const saveResult = () => finishGenerationJob(job, { state: 'succeeded', actualUnits: reservedUnits }, async (client) => {
     await saveGeneratedImage(client, job.projectId, image)
+    if (hostedUrl) {
+      await client.query(`UPDATE public.project_media SET agnes_image_url = $3, agnes_image_base_url = $4
+        WHERE project_id = $1 AND id = $2`, [job.projectId, image.metadata.id, hostedUrl, imageBaseUrl])
+    }
     await writeGenerationCandidate(client, job, image.metadata.id)
   })
   try {
@@ -112,18 +119,20 @@ async function executeImage(job: ClaimedJob, manifest: ApprovedManifest, reserve
 async function submitVideo(job: ClaimedJob, manifest: ApprovedManifest, config: MediaModelConfig, reservedUnits: number) {
   const { modelId, providerId, protocol } = config
   let firstFrameUrl: string | undefined
+  let hostedFrameUrl: string | undefined
   let firstFrameBytes: Buffer | undefined
   let referenceUrls: { mediaId: string; url: string }[] = []
   try {
     const { sourceImage, parameters } = manifest.generation
     const references = await readGenerationReferences(pool, manifest, manifest.referenceMedia)
-    const requirements = { ...parameters, sourceImage, references }
+    const pinned = sourceImage && await readPinnedVideoSource(pool, manifest, sourceImage, protocol === 'compatible')
+    const requirements = { ...parameters, sourceImage, references, hasHostedFrame: Boolean(pinned?.hostedUrl) }
     const option = agnesVideoModelOptions(requirements).find((model) => model.modelId === modelId && model.providerId === providerId)
     if (option?.estimatedUnits !== reservedUnits) return failBeforeSubmission(job)
     if (sourceImage) {
-      const bytes = await readPinnedVideoSource(pool, manifest, sourceImage, protocol === 'compatible')
-      if (protocol === 'agnes') firstFrameUrl = signedAgnesMediaUrl(job, sourceImage)
-      else if (bytes) firstFrameBytes = bytes
+      if (protocol === 'agnes' && pinned?.hostedUrl) hostedFrameUrl = pinned.hostedUrl
+      else if (protocol === 'agnes') firstFrameUrl = signedAgnesMediaUrl(job, sourceImage)
+      else if (pinned?.bytes) firstFrameBytes = pinned.bytes
       else return failBeforeSubmission(job)
     }
     if (protocol === 'agnes') {
@@ -136,8 +145,11 @@ async function submitVideo(job: ClaimedJob, manifest: ApprovedManifest, config: 
   await renewProviderSubmissionLease(job, videoLeaseMs)
   let receipt: { taskId: string }
   try {
-    receipt = await submitAgnesVideo({ modelId, manifest, firstFrameUrl, firstFrameBytes, references: referenceUrls }, AbortSignal.timeout(videoRequestMs))
+    // A hosted first frame requires one preflight download followed by the video request.
+    const deadline = AbortSignal.timeout(hostedFrameUrl ? 2 * videoRequestMs : videoRequestMs)
+    receipt = await submitAgnesVideo({ modelId, manifest, firstFrameUrl, hostedFrameUrl, firstFrameBytes, references: referenceUrls }, deadline)
   } catch (error) {
+    if (error instanceof AgnesFrameUnavailable) return failBeforeSubmission(job)
     return handleSubmissionError(job, error)
   }
   await recordGenerationSubmission(job, receipt.taskId, agnesVideoPollWindowMs)

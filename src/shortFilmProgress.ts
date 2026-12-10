@@ -61,7 +61,7 @@ export function deriveShortFilmProgress(project: Project, evidence: ProgressEvid
     },
     {
       key: 'asset-design', label: '资产设计',
-      description: requiredAssets ? `已建档 ${designedAssets} / ${requiredAssets.length} 项剧本资产。` : '从正式剧本提取角色和场景需求。',
+      description: requiredAssets ? `已建档 ${designedAssets} / ${requiredAssets.length} 项剧本资产。` : '从正式剧本提取角色、场景和关键道具。',
       complete: confirmed.includes('asset-design') && designComplete, ready: designComplete,
     },
     {

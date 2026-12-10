@@ -49,7 +49,7 @@ async function renderVideoJob(job: ClaimedJob, manifest: ShotManifest): Promise<
   const pinned = manifest.generation?.sourceImage
   let source: { bytes: Buffer; mime: ShotVideoSource['mime'] } | undefined
   if (pinned) {
-    const bytes = await readPinnedVideoSource(pool, manifest, pinned, true)
+    const { bytes } = await readPinnedVideoSource(pool, manifest, pinned, true)
     if (!bytes) throw new Error('Locked video source bytes are missing.')
     source = { bytes, mime: pinned.mime }
   }

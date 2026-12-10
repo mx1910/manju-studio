@@ -346,7 +346,7 @@ const captureStorySnapshot = (input: StorySnapshotInput) => {
           </button>
         </div>
         <div v-if="page === 'assets' && guidedProject && project.approvedScriptId" class="episode-step-actions">
-          <p class="muted">可先确认要使用的角色和场景，再继续制作分镜。</p>
+          <p class="muted">确认本集的角色、场景和关键道具后，即可继续制作分镜。</p>
           <button class="button primary" type="button" :disabled="busy" @click="openGuidedDirector">
             继续分镜制作 <ArrowRight :size="16" aria-hidden="true" />
           </button>

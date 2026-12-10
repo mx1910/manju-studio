@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import type { Project, ShortFilmBrief, ShortFilmBriefInput, ShortFilmSeed, ShotAssetBinding } from '../shared/domain.ts'
+import type { AssetRequirement, Project, ScriptScene, ShortFilmBrief, ShortFilmBriefInput, ShortFilmSeed, ShotAssetBinding } from '../shared/domain.ts'
+import { classifyScriptLine, explicitScriptProps } from './script.ts'
 import {
   scriptDraftInputLimit, scriptImportTextLimit, shortFilmDuration, shortFilmStyleLimit, shortFilmSynopsisLimit,
 } from '../shared/domain.ts'
@@ -36,7 +37,8 @@ function suggestBrief({ sourceMode, sourceText }: ShortFilmSeed): ShortFilmBrief
     sourceMode, sourceText,
     synopsis: text.slice(0, shortFilmSynopsisLimit).replace(/[\uD800-\uDBFF]$/u, '').trimEnd(),
     durationSeconds, aspect,
-    visualStyle: style?.trim().slice(0, shortFilmStyleLimit).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() || '电影感 · 漫剧',
+    visualStyle: style?.trim().slice(0, shortFilmStyleLimit).replace(/[\uD800-\uDBFF]$/u, '').trimEnd()
+      || '沿用原作的视觉设定。未指定媒介时按题材选择，全片保持一致。',
   }
 }
 
@@ -50,9 +52,16 @@ export async function saveShortFilmSeed(client: PoolClient, projectId: string, s
 }
 
 export async function readShortFilmBrief(client: PoolClient, projectId: string): Promise<ShortFilmBrief | undefined> {
-  const { rows: [row] } = await client.query<Omit<ShortFilmBrief, 'confirmedAt' | 'referenceMediaId'> & { confirmed_at: Date | null; reference_media_id: string | null }>(`
+  const { rows: [row] } = await client.query<Omit<ShortFilmBrief, 'confirmedAt' | 'referenceMediaId' | 'creativeIntent' | 'assetIntent'> & {
+    confirmed_at: Date | null; reference_media_id: string | null; creative_intent: ShortFilmBrief['creativeIntent'] | null
+    asset_intent: ShortFilmBrief['assetIntent'] | null
+  }>(`
     SELECT source_mode AS "sourceMode", source_text AS "sourceText", synopsis, duration_seconds AS "durationSeconds",
-           aspect, visual_style AS "visualStyle", shot_mode AS "shotMode", reference_media_id, confirmed_at,
+           aspect, visual_style AS "visualStyle", shot_mode AS "shotMode", reference_media_id, confirmed_at, creative_intent,
+           (SELECT jsonb_build_object('scriptVersionId', cache.script_version_id, 'intent', cache.intent)
+            FROM manju_domain.short_film_asset_intents cache
+            JOIN manju_domain.episode_script_selections selected USING (project_id, episode_id, script_version_id)
+            WHERE cache.project_id = brief.project_id AND cache.intent IS NOT NULL) AS asset_intent,
            ARRAY(
              SELECT checkpoint.stage
              FROM manju_domain.short_film_checkpoints checkpoint
@@ -69,9 +78,11 @@ export async function readShortFilmBrief(client: PoolClient, projectId: string):
     FROM manju_domain.short_film_briefs brief WHERE project_id = $1
   `, [projectId])
   if (!row) return undefined
-  const { confirmed_at, reference_media_id, additionalAssetIds, ...brief } = row
+  const { confirmed_at, reference_media_id, creative_intent, asset_intent, additionalAssetIds, ...brief } = row
   return { ...brief, ...(confirmed_at ? { confirmedAt: confirmed_at.toISOString() } : {}),
     ...(reference_media_id ? { referenceMediaId: reference_media_id } : {}),
+    ...(creative_intent ? { creativeIntent: creative_intent } : {}),
+    ...(asset_intent ? { assetIntent: asset_intent } : {}),
     ...(additionalAssetIds?.length ? { additionalAssetIds } : {}) }
 }
 
@@ -79,12 +90,47 @@ export function ensureShortFilmBriefConfirmed(brief: ShortFilmBrief | undefined)
   if (brief && !brief.confirmedAt) throw new HttpError(409, '请先确认短片需求，再开始制作剧本。')
 }
 
+export function shortFilmAssetDescription(requirement: AssetRequirement, scenes: ScriptScene[], brief: ShortFilmBrief) {
+  const { type, name, sceneIds } = requirement
+  const related = scenes.filter(scene => sceneIds.includes(scene.id))
+  const lines = related.flatMap(scene => scene.text.split(/\r\n?|\n/u).map(line => line.trim()))
+  const actions = lines.filter(line => classifyScriptLine(line)?.kind === 'action')
+  const fixtures = (brief.assetIntent?.intent.sceneFixtures ?? brief.creativeIntent?.sceneFixtures ?? []).filter(fixture =>
+    actions.some(line => line.includes(fixture)) || (related.length === scenes.length && new Set(scenes.map(scene => scene.location)).size === 1))
+  const evidence = type === 'location'
+    ? actions.filter(line => line.includes(name) || fixtures.some(fixture => line.includes(fixture)))
+    : lines.filter(line => (actions.includes(line) && line.includes(name)) || (type === 'prop' && explicitScriptProps(line).includes(name)))
+  const titles = [...new Set(related.map(scene => scene.title))].join('、').slice(0, 600)
+  // Include the next action in the same scene when it continues a named character's
+  // description with a pronoun. Searching for only the name loses these references.
+  const characterPassages = type === 'character' ? related.flatMap(scene => {
+    const rows = scene.text.split(/\r\n?|\n/u).map(line => line.trim()).filter(Boolean)
+    return rows.flatMap((line, i) => {
+      if (!line.includes(name) || classifyScriptLine(line)?.kind !== 'action') return []
+      const following = rows[i + 1]
+      return following && /^(?:她|他|它|其|they\b|she\b|he\b|it\b)/iu.test(following)
+        ? [line, following] : [line]
+    })
+  }) : []
+  const selected = characterPassages.length ? characterPassages : evidence.length || type !== 'location' ? evidence : actions.slice(0, 2)
+  const namedInSource = type === 'character' && brief.sourceMode === 'idea' && brief.sourceText.includes(name)
+  return [
+    `${{ character: '角色', location: '场景', prop: '道具' }[type]}：${name}`,
+    `出现场次：${titles}`,
+    `视觉风格：${brief.visualStyle}`,
+    namedInSource && `原始创意中的人物语境（按正式剧本及最新确认的修订理解姓名、代称和身份）：${brief.sourceText.slice(Math.max(0, brief.sourceText.indexOf(name) - 120), brief.sourceText.indexOf(name) + 340)}`,
+    type === 'location' && fixtures.length && `本场固定设施：${fixtures.join('、')}。保持安装位置、相互方位和实际用途。`,
+    selected.length && `${type === 'location' ? '正式剧本的空间依据（只画地点及属于地点的布景；下列人物动作只交代动线与设施用途）'
+      : '正式剧本依据（只取与这项资产有关的外观和状态）'}：\n${[...new Set(selected)].join('\n')}`,
+  ].filter(Boolean).join('\n').slice(0, 4000).replace(/[\uD800-\uDBFF]$/u, '')
+}
+
 export function shortFilmSceneBindings(record: Pick<Project, 'assetRequirements' | 'assets'>, versionId: string, limit: number) {
   const bindings = new Map<string, ShotAssetBinding[]>()
   if (record.assetRequirements?.scriptVersionId !== versionId) return bindings
   const active = new Map(record.assets.filter(asset => !asset.archivedAt && asset.approvedVersionId).map(asset => [asset.id, asset]))
-  const requirements = record.assetRequirements.items.toSorted((left, right) =>
-    Number(left.type === 'character') - Number(right.type === 'character'))
+  const order = { location: 0, character: 1, prop: 2 }
+  const requirements = record.assetRequirements.items.toSorted((left, right) => order[left.type] - order[right.type])
   for (const requirement of requirements) {
     const asset = requirement.existingAssetId ? active.get(requirement.existingAssetId) : undefined
     if (!asset?.approvedVersionId || asset.type !== requirement.type) continue

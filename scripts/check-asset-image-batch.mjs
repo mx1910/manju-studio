@@ -22,25 +22,25 @@ let legacyPrompt
 function checkNewPrompt(prompt) {
   const name = /^资产名称：(.+)$/mu.exec(prompt)?.[1]
   assert(name)
-  assert(prompt.length > 750, `The ${name} prompt must contain actionable visual direction.`)
   assert.match(prompt, /资产设定：/u)
   assert.match(prompt, /构图要求：/u)
-  assert.match(prompt, /项目统一视觉风格：/u)
-  assert.match(prompt, /不出现任何可读文字/u)
+  assert.match(prompt, /项目统一视觉风格：水彩/u)
+  assert.match(prompt, /字样、数字或图案.*对应位置按原文呈现/u)
   if (name === '阿岚') {
     assert.match(prompt, /角色定妆设定图/u)
-    assert.match(prompt, /从头到脚完整入画/u)
-    assert.match(prompt, /年龄感/u)
+    assert.match(prompt, /正面、四分之三、正侧面、背面/u)
+    assert.match(prompt, /同一套服装/u)
+    assert.match(prompt, /真人、动物、机械/u)
   }
   if (name === '旧车站' || name === '码头' || name === '夜市' || name === '旧邮局') {
     assert.match(prompt, /环境概念图/u)
-    assert.match(prompt, /前景、中景、背景/u)
-    assert.match(prompt, /不出现人物/u)
+    assert.match(prompt, /地标的前后左右关系/u)
+    assert.match(prompt, /空旷地带就保留空旷/u)
   }
   if (name === '黄铜口哨' || name === '玻璃罗盘') {
     assert.match(prompt, /单件道具设定图/u)
-    assert.match(prompt, /三分之四视角/u)
-    assert.match(prompt, /形状、尺寸比例、构造、材质/u)
+    assert.match(prompt, /轮廓、关键部件和操作部位/u)
+    assert.match(prompt, /一种明确的开合、完损或装载状态/u)
   }
   return name
 }
@@ -54,6 +54,7 @@ const provider = createServer(async (req, res) => {
   const body = JSON.parse(Buffer.concat(chunks).toString())
   assert.equal(body.model, 'asset-image-fixture')
   const name = legacyPrompt && body.prompt === legacyPrompt ? '码头' : checkNewPrompt(body.prompt)
+  if (name === '阿岚') assert.equal(body.size, '1536x1024')
   calls.push(name)
   await allowImages.promise
   if (name === '夜市' && calls.filter(value => value === name).length === 1) {

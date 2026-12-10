@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env server/index.ts --dev",
     "check": "vue-tsc --noEmit",
-    "check:script-regressions": "node --test scripts/check-script-character-cues.mjs scripts/check-provider-draft-placeholders.mjs",
+    "check:script-regressions": "node --test scripts/check-script-character-cues.mjs scripts/check-provider-draft-placeholders.mjs scripts/check-script-revision-edits.mjs scripts/check-visual-revision-scope.mjs",
     "check:acceptance": "node scripts/check-local-acceptance.mjs",
     "grant:generation-units": "node --env-file-if-exists=.env scripts/grant-generation-units.mjs",
     "close:agnes-job": "node --env-file-if-exists=.env scripts/close-agnes-job.mjs",

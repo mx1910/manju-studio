@@ -1,11 +1,13 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { ShotManifest, ShotVideoPlan } from '../shared/domain.ts'
 import { maxGenerationUnits } from '../shared/domain.ts'
-import { AgnesOutputError, agnesMediaOrigin, agnesVideoFlashModelId, downloadAgnesOutput, mediaProviderJson,
+import { AgnesOutputError, agnesMediaOrigin, agnesVideoFlashModelId, downloadAgnesImage, downloadAgnesOutput, hostedKeyframeBaseUrl, mediaProviderJson,
   readMediaProvider, videoModelConfigs } from './agnes.ts'
 import type { MediaModelConfig } from './agnes.ts'
 import { maxGeneratedVideoBytes } from './generated-video.ts'
 import { modelApiEndpoint } from './model-endpoint.ts'
+import { referenceViewLabels, shotAssetContinuity } from './shot-visual-continuity.ts'
 
 const aspects: readonly ShotVideoPlan['aspect'][] = ['9:16', '16:9', '1:1']
 const compatibleVideoSizes = { '9:16': '720x1280', '16:9': '1280x720' } as const
@@ -21,6 +23,7 @@ const pollResponse = z.object({
 })
 
 type VideoRequirements = Pick<ShotVideoPlan, 'aspect' | 'seed' | 'durationSeconds' | 'sourceImage'> & {
+  hasHostedFrame?: boolean
   references: readonly Pick<ShotVideoPlan['references'][number], 'mediaId' | 'mime' | 'size' | 'sha256'>[]
 }
 type ReferenceUrl = { mediaId: string; url: string }
@@ -34,9 +37,8 @@ function requiredVideoModel(modelId: string): MediaModelConfig {
 
 export function agnesVideoReferences<T extends VideoRequirements['references'][number]>({ sourceImage, references }: {
   sourceImage?: ShotVideoPlan['sourceImage']; references: readonly T[]
-}): T[] {
-  return references.filter(({ mediaId, sha256, mime, size }) => !sourceImage || sourceImage.mediaId !== mediaId
-    || sourceImage.sha256 !== sha256 || sourceImage.mime !== mime || sourceImage.size !== size)
+}): readonly T[] {
+  return sourceImage ? [] : references
 }
 
 function incompatibilities(input: VideoRequirements, mediaOrigin: string | undefined): string[] {
@@ -50,8 +52,9 @@ function incompatibilities(input: VideoRequirements, mediaOrigin: string | undef
   if (seed !== undefined && (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffff_ffff)) {
     reasons.push('Agnes 视频种子应使用 0 至 4294967295 的整数。')
   }
-  if (sourceImage && references.length) reasons.push('Agnes 视频需在指定首帧和使用独立参考图之间选择一种模式。')
-  if ((sourceImage || references.length) && !mediaOrigin) reasons.push('使用 Agnes 视频参考素材需要先配置素材临时链接。')
+  if (!mediaOrigin && (references.length || (sourceImage && !(input.hasHostedFrame && hostedKeyframeBaseUrl)))) {
+    reasons.push('使用 Agnes 视频参考素材需要可读取的供应商首帧或已配置的素材临时链接。')
+  }
   if (references.length > maxReferences) reasons.push(`当前 Agnes 视频接入最多接受 ${maxReferences} 张参考图。`)
   if (references.some(({ size }) => size >= 15_000_000) || references.reduce((sum, { size }) => sum + size, 0) >= 50_000_000) {
     reasons.push('Agnes 视频参考图需单张小于 15 MB、合计小于 50 MB。')
@@ -94,58 +97,46 @@ function checkedMediaUrl(value: string, projectId: string, { mediaId, sha256 }: 
   return url.href
 }
 
-function videoPrompt(manifest: ShotManifest, referenceUrls: readonly ReferenceUrl[], hasFirstFrame: boolean): string {
-  const { shot, assets, source, stateSnapshot } = manifest
-  if (manifest.generation?.purpose === 'standalone') return source.text
-  const referenceNumbers = new Map(referenceUrls.map(({ mediaId }, index) => [mediaId, index + 1]))
-  const assetNames = new Map(assets.map(({ id, name }) => [id, name]))
-  const assetNotes = assets.map(({ id, type, name, version, direction, localChange, constraints, media }) => {
-    const pictures = (media ?? []).flatMap(({ id: mediaId }) => {
-      const number = referenceNumbers.get(mediaId)
-      const view = version.profile?.referenceViews.find((entry) => entry.mediaId === mediaId)?.view
-      return number === undefined ? [] : [`<Picture ${number}>${view ? `（${view}）` : ''}`]
+function videoPrompt(manifest: ShotManifest, generation: NonNullable<ShotManifest['generation']>, references: readonly ReferenceUrl[] = []): string {
+  const { shot, assets, source } = manifest
+  if (generation.purpose === 'standalone') return source.text
+  const { aspect, durationSeconds } = generation.parameters
+  const pictures = references.map(({ mediaId }, index) => {
+    const subjects = assets.flatMap(({ name, media, version }) => {
+      if (!media?.some(item => item.id === mediaId)) return []
+      const view = version.profile?.referenceViews?.find(item => item.mediaId === mediaId)?.view
+      return [view ? `${name}（${referenceViewLabels[view]}）` : name]
     })
-    const profile = Object.entries(version.profile ?? {}).flatMap(([key, value]) =>
-      key !== 'type' && key !== 'holderCharacterId' && typeof value === 'string' && value.trim() ? [`${key}=${value}`] : [],
-    )
-    const constraintDetails = Object.entries(constraints ?? {}).flatMap(([key, value]) => {
-      if (key === 'kind' || typeof value !== 'string' || !value.trim()) return []
-      const detail = key === 'holderCharacterId' ? assetNames.get(value) : value
-      return detail ? [`${key}=${detail}`] : []
-    })
-    const state = stateSnapshot?.state
-    const costume = state?.costumes[id]
-    const costumeName = costume && assetNames.get(costume.lookAssetId)
-    const holder = state?.propHolders[id]
-    const holderName = holder ? assetNames.get(holder) : undefined
-    const position = state?.positions[id]
-    const continuity = [
-      costumeName && `当前造型 ${costumeName}`,
-      holder === null ? '当前无人持有' : holderName && `当前由 ${holderName} 持有`,
-      position && `当前位置 ${position.position}${position.detail ? `（${position.detail}）` : ''}`,
-      state?.environments[id],
-      ...(state?.notes.filter(({ assetId }) => assetId === id).map(({ text }) => text) ?? []),
-    ].filter(Boolean)
-    return [
-      `${type}「${name}」${localChange === 'allowed' ? '' : '，保持既定外观与状态'}`,
-      version.description, direction, ...profile, ...constraintDetails, ...continuity,
-      pictures.length ? `参考 ${pictures.join('、')}` : '',
-    ].filter(Boolean).join('；')
+    return `<Picture ${index + 1}> ${subjects.join('、')}`.trimEnd()
   })
+  const assetNotes = shotAssetContinuity(manifest).map(entry => entry.text)
+  let opening = '依照本镜分镜与场记建立开场画面。没有图像附件，按文字中可辨认的特征建立主体，在整段视频中保持一致。'
+  if (generation.sourceImage) {
+    opening = '以随附的已批准首帧作为视频的第一帧。沿用它的构图、人物姿势、衣物细节、物件位置和光向，让已有动作从这个瞬间向前发展；首帧中已经完成的动作不重演。'
+  } else if (pictures.length) {
+    opening = '以下图片提供各自标注的主体、造型、道具、空间或风格依据。把所需特征落实到同一场景；开场的景别和动作起点服从分镜。多视角描绘的是同一对象，不要把参考图依次当成素材播放。\n' + pictures.join('\n')
+  }
   return [
-    '生成一个连续的漫剧镜头，遵循给定的镜头构图和动作，仅呈现此镜头的剧情。',
-    hasFirstFrame ? '从指定首帧接续动作，并维持首帧中的人物身份、造型和场景。' : '',
-    `${shot.title}\n${shot.description}`,
-    shot.composition ? `镜头构图和运镜\n${shot.composition}` : '',
-    source.text.trim() ? `剧本原文（保留此处有声对白的原词和语言）\n${source.text}` : '',
-    assetNotes.length ? `资产和连续性要求\n${assetNotes.join('\n')}` : '',
+    `拍摄《${shot.title}》这一个镜头，成片 ${durationSeconds} 秒，画幅 ${aspect}。沿用本项目指定的题材、表现媒介和视觉风格。`,
+    `【本镜分镜】\n${shot.description}`,
+    manifest.shotDirection && `【本镜动作的含义与顺序】\n起始画面：${manifest.shotDirection.openingFrame}\n实际动作：${manifest.shotDirection.action}\n结束画面：${manifest.shotDirection.closingFrame}\n仅演出实际发生的动作。若意图是让某种状态持续，从第一帧到最后一帧都呈现这个状态，包括主体经过或离开画面的瞬间。仅在原作要求变化时才改变环境的照明、亮度、物件位置或持有关系。不要用先改变、再恢复的过程来表达维持原状。`,
+    shot.composition && `【导演指定的构图、风格与运镜】\n${shot.composition}`,
+    source.text.trim() && source.text.trim() !== shot.description.trim() && `【对应剧本片段】\n${source.text}`,
+    `【开场依据】\n${opening}`,
+    assetNotes.length && `【本镜资产与当前场记】\n${assetNotes.join('\n')}`,
+    '【运动与剪辑】\n在给定时长内，按分镜顺序演出本镜的动作。先让观众认清主体及其与环境的关系；有接触、交接或变化时，给出动作经过和看得清的结果，收在本镜指定的状态。静止、空镜、留白和悬而未决的结尾按原意保留。未指定切镜时持续同一镜头；机位、景别和焦点的变化服务于本镜已写明的事件。',
+    '【连续性】\n同一主体转身、移动或经过遮挡后仍保留其轮廓、身份标记、发型和服饰层次。保持场景中固定物体、出入口与主光方向的空间关系；追踪每件关键道具的形状、数量、持有者和放置位置。只有分镜明确给出的换装、递交、位移、变形或时空变化才改变对应要素，其余沿用已有状态。',
+    '【声音与画内文字】\n有声部分依照原文标明的说话者、语言、台词和声源；画外音保持在画外。无对白的镜头保留原定声景或静默。标题、场号、时长和调度标注是制作信息；仅在剧本明确要求时显示画内文字或字幕。',
   ].filter(Boolean).join('\n\n')
 }
 
-export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, firstFrameBytes, references = [] }: {
+export class AgnesFrameUnavailable extends Error {}
+
+export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, hostedFrameUrl, firstFrameBytes, references = [] }: {
   modelId: string
   manifest: ShotManifest
   firstFrameUrl?: string
+  hostedFrameUrl?: string
   firstFrameBytes?: Buffer
   references?: readonly ReferenceUrl[]
 }, signal: AbortSignal): Promise<{ taskId: string }> {
@@ -154,19 +145,19 @@ export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, first
   if (generation?.kind !== 'video' || !Array.isArray(manifest.referenceMedia)) {
     throw new Error('Agnes video requires a locked video manifest.')
   }
-  const requirements = { ...generation.parameters, sourceImage: generation.sourceImage, references: manifest.referenceMedia }
+  const requirements = { ...generation.parameters, sourceImage: generation.sourceImage, references: manifest.referenceMedia, hasHostedFrame: Boolean(hostedFrameUrl) }
   const option = agnesVideoModelOptions(requirements).find((model) => model.modelId === modelId)
   if (!option || option.estimatedUnits === null) {
     throw new Error('Agnes video cannot use the locked generation parameters.')
   }
   const { durationSeconds, aspect, seed } = generation.parameters
   if (config.protocol === 'compatible') {
-    if (aspect === '1:1' || Boolean(generation.sourceImage) !== Boolean(firstFrameBytes) || references.length || firstFrameUrl) {
+    if (aspect === '1:1' || Boolean(generation.sourceImage) !== Boolean(firstFrameBytes) || references.length || firstFrameUrl || hostedFrameUrl) {
       throw new Error('Compatible video request differs from the locked manifest.')
     }
     const response = await mediaProviderJson(config, 'videos', {
       method: 'POST', signal, body: JSON.stringify({
-        model: modelId, prompt: videoPrompt(manifest, [], Boolean(firstFrameBytes)),
+        model: modelId, prompt: videoPrompt(manifest, generation),
         size: compatibleVideoSizes[aspect], seconds: String(durationSeconds),
         ...(firstFrameBytes && generation.sourceImage ? {
           input_reference: { image_url: `data:${generation.sourceImage.mime};base64,${firstFrameBytes.toString('base64')}` },
@@ -177,7 +168,7 @@ export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, first
     if (!receipt.success) throw new Error('Video model did not return a receipt.')
     return { taskId: receipt.data.id }
   }
-  if (Boolean(generation.sourceImage) !== Boolean(firstFrameUrl) || firstFrameBytes) {
+  if (Boolean(generation.sourceImage) !== Boolean(firstFrameUrl || hostedFrameUrl) || firstFrameBytes || (firstFrameUrl && hostedFrameUrl)) {
     throw new Error('Agnes video source image differs from the locked manifest.')
   }
   const pins = agnesVideoReferences(requirements)
@@ -190,14 +181,29 @@ export async function submitAgnesVideo({ modelId, manifest, firstFrameUrl, first
     if (!reference) throw new Error('Agnes video reference list differs from the locked manifest.')
     return { mediaId: pin.mediaId, url: checkedMediaUrl(reference.url, manifest.projectId, pin) }
   })
-  const media = firstFrameUrl && generation.sourceImage
-    ? { mode: 'keyframe', first_frame: checkedMediaUrl(firstFrameUrl, manifest.projectId, generation.sourceImage) }
+  let firstFrame = firstFrameUrl && generation.sourceImage ? checkedMediaUrl(firstFrameUrl, manifest.projectId, generation.sourceImage) : undefined
+  if (hostedFrameUrl && generation.sourceImage) {
+    const pin = generation.sourceImage
+    if (config.baseUrl !== hostedKeyframeBaseUrl) throw new AgnesFrameUnavailable('首帧来源与视频服务不一致。')
+    try {
+      const bytes = await downloadAgnesImage(hostedFrameUrl, pin.size, signal)
+      if (bytes.length !== pin.size || createHash('sha256').update(bytes).digest('hex') !== pin.sha256) {
+        throw new AgnesFrameUnavailable('供应商托管的图片与已批准的首帧不一致。')
+      }
+    } catch {
+      throw new AgnesFrameUnavailable('无法核实供应商托管的首帧，请重新生成并批准首帧。')
+    }
+    firstFrame = hostedFrameUrl
+  }
+  const media = firstFrame
+    ? { mode: 'keyframe', first_frame: firstFrame }
     : ordered.length ? { mode: 'reference', images: ordered.map(({ url }) => url) } : { mode: 'text' }
 
   const response = await mediaProviderJson(config, 'videos', {
     method: 'POST', signal, body: JSON.stringify({
-      model: modelId, prompt: videoPrompt(manifest, ordered, Boolean(firstFrameUrl)),
-      size: '720P', aspect_ratio: aspect, seconds: String(durationSeconds), n: 1,
+      model: modelId, prompt: videoPrompt(manifest, generation, ordered),
+      // In keyframe mode Agnes derives the aspect from the approved input image.
+      size: '720P', ...(firstFrame ? {} : { aspect_ratio: aspect }), seconds: String(durationSeconds), n: 1,
       ...(seed === undefined ? {} : { seed }), ...media,
     }),
   }, maxResponseBytes)

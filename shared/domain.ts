@@ -1,3 +1,5 @@
+import type { CreativeIntent } from './creative-intent.ts'
+
 export type ScriptMode = 'import' | 'outline' | 'idea'
 export type ScriptKind = 'parsed' | 'template' | 'generated' | 'edited'
 export type AssetType = 'character' | 'look' | 'location' | 'prop' | 'style'
@@ -81,6 +83,8 @@ export const shortFilmCheckpointStages = ['asset-design', 'asset-images', 'story
 export type ShortFilmCheckpointStage = typeof shortFilmCheckpointStages[number]
 
 export interface ShortFilmBrief extends ShortFilmSeed {
+  creativeIntent?: CreativeIntent
+  assetIntent?: { scriptVersionId: string; intent: CreativeIntent }
   synopsis: string
   durationSeconds: number
   aspect: Shot['aspect']
@@ -173,7 +177,7 @@ export type AssetProfile =
   | { type: 'style'; palette: string; linework: string; lighting: string; realism: string; conventions: string; referenceViews: AssetReferenceView[] }
 
 export interface AssetRequirement {
-  type: 'character' | 'location'
+  type: 'character' | 'location' | 'prop'
   name: string
   sceneIds: string[]
   existingAssetId?: string
@@ -260,6 +264,8 @@ export interface ShotVideoSource {
 }
 
 export interface ShotManifest {
+  creativeIntent?: CreativeIntent
+  shotDirection?: { sourceHash: string; openingFrame: string; action: string; closingFrame: string }
   id: string
   projectId: string
   schemaVersion?: 1

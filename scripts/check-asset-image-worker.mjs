@@ -8,7 +8,7 @@ assert(database && ['postgresql:', 'postgres:'].includes(database.protocol) && d
 
 const { pool, transaction } = await import('../server/db.ts')
 const { agnesConfig, AgnesHttpError } = await import('../server/agnes.ts')
-const { hashAssetImagePlan } = await import('../server/asset-image-jobs.ts')
+const { buildAssetImagePrompt, hashAssetImagePlan, matchesPendingAssetImagePlan } = await import('../server/asset-image-jobs.ts')
 const { processAssetImageJob, recoverSubmittedAssetImages, resolveUncertainAssetImageJob } =
   await import('../server/asset-image-worker.ts')
 const { provisionProject } = await import('../server/model/project-store.ts')
@@ -18,6 +18,31 @@ const { prepareImage, saveGeneratedImage } = await import('../server/media.ts')
 const { lockGenerationBudget, reserveGenerationUnits } = await import('../server/generation-jobs.ts')
 
 assert.equal(agnesConfig, null, 'The fixture must run without provider credentials.')
+// Fingerprints from 0.5.0 for this exact input. A changed style must not adopt the old paid request.
+const priorHashes = {
+  character: '5eecc11984c5f509a00ff26027af2c31be42eebe2a6c6307ef16bffbaa789aa1',
+  look: '34e5be6524dd5e46071e3c6b23efae5c6c6f62a5f1ef29d3092950e1910e6ebb',
+  prop: '6e367dfddf8e86ae12a476c40bc54431a78618326537394cb5f6140259802045',
+  location: '549ea246879c2938056fe7689b75c063a2cb381b3365595a1119ff2710575490',
+  style: '32bdacd8580525d455757859fa2854f0e4a7c01f533437ad78a50ff9a6407848',
+}
+for (const [kind, priorHash] of Object.entries(priorHashes)) {
+  const version = { kind, name: 'continuity', description: 'fixed', details: { shape: 'circle', state: 'closed' }, visual_style: 'paper' }
+  const scope = { projectId: 'project', assetId: 'asset', accountId: 'account' }
+  const snapshot = { prompt: buildAssetImagePrompt(version), aspect: kind === 'location' || kind === 'character' ? '16:9' : '1:1', modelId: 'fixture' }
+  const planHash = hashAssetImagePlan(scope.projectId, scope.assetId, 'version', snapshot, 1)
+  const plan = { snapshot, quote: { planHash, versionId: 'version', estimatedUnits: 1 } }
+  assert.notEqual(planHash, priorHash)
+  assert(matchesPendingAssetImagePlan(scope, version, plan, priorHash), kind)
+  assert.equal(matchesPendingAssetImagePlan(scope, { ...version, visual_style: 'oil' }, plan, priorHash), false)
+  if (kind === 'character') {
+    const oldSnapshot = { ...snapshot, aspect: '1:1', prompt: buildAssetImagePrompt(version, 'single-view') }
+    const oldHash = hashAssetImagePlan(scope.projectId, scope.assetId, 'version', oldSnapshot, 1)
+    assert(matchesPendingAssetImagePlan(scope, version, plan, oldHash))
+    assert.equal(matchesPendingAssetImagePlan(scope, version, plan,
+      hashAssetImagePlan(scope.projectId, scope.assetId, 'version', { ...oldSnapshot, aspect: '16:9' }, 1)), false)
+  }
+}
 const accountId = randomUUID()
 const projectId = randomUUID()
 const assetId = randomUUID()

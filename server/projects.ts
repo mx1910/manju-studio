@@ -33,6 +33,9 @@ import { analyzeScriptVersion } from './script-analysis.ts'
 import { generateScriptDraft, rewriteScriptWithModel } from './script-drafts.ts'
 import { findScriptOriginal, MAX_SCRIPT_FILE_BYTES, saveScriptOriginal } from './script-original.ts'
 import { planScriptShots } from './script-shot-planning.ts'
+import { prepareShotDirection, shotDirectionInput } from './shot-direction.ts'
+import { ensureShortFilmAssetIntent } from './short-film-asset-intent.ts'
+import { textModelActive } from './text-model.ts'
 import { decideScriptSuggestion, generateScriptSuggestions } from './script-suggestions.ts'
 import { findShotPreview, saveShotPreview } from './shot-preview.ts'
 import { proposeShotRevision } from './shot-revision-suggestion.ts'
@@ -41,7 +44,7 @@ import { shotContinuityRouter } from './shot-continuity.ts'
 import { shotImagePlanRouter, shotVideoPlanRouter } from './shot-generation-plan.ts'
 import { compileShotManifest, manifestCompileInput } from './shot-manifest.ts'
 import {
-  ensureShortFilmBriefConfirmed, readShortFilmBrief, saveShortFilmSeed, shortFilmBriefInput, shortFilmSceneBindings, shortFilmSeed,
+  ensureShortFilmBriefConfirmed, readShortFilmBrief, saveShortFilmSeed, shortFilmAssetDescription, shortFilmBriefInput, shortFilmSceneBindings, shortFilmSeed,
 } from './short-film.ts'
 import { ensureShortFilmCheckpointReady } from './short-film-checkpoints.ts'
 import { proposeShortFilm, readShortFilmProposal } from './short-film-proposal.ts'
@@ -424,11 +427,12 @@ projectRouter.patch('/:id/short-film', async (req, res) => {
 
     await client.query(`
       UPDATE manju_domain.short_film_briefs
-      SET synopsis = $2, duration_seconds = $3, aspect = $4, visual_style = $5, shot_mode = $8,
+      SET creative_intent = CASE WHEN synopsis <> $2 OR $9 THEN NULL ELSE creative_intent END,
+          synopsis = $2, duration_seconds = $3, aspect = $4, visual_style = $5, shot_mode = $8,
           confirmed_at = CASE WHEN NOT $6 THEN NULL WHEN $7 THEN clock_timestamp()
                          ELSE COALESCE(confirmed_at, clock_timestamp()) END
       WHERE project_id = $1
-    `, [id.data, synopsis, durationSeconds, aspect, visualStyle, confirmed, changed, selectedMode])
+    `, [id.data, synopsis, durationSeconds, aspect, visualStyle, confirmed, changed, selectedMode, title !== row.title])
     const { rows: [updated] } = await client.query<ProjectRow>(`
       UPDATE public.projects SET title = $2, revision = revision + 1, updated_at = clock_timestamp()
       WHERE id = $1 RETURNING ${columns}
@@ -501,14 +505,14 @@ projectRouter.post('/:id/short-film/assets', async (req, res) => {
   const { id: accountId } = res.locals.user as User
   const current = await readOwnedProject(id.data, accountId)
   if (current.archivedAt) throw new HttpError(409, '请先恢复已归档的项目。')
-  shortFilmAssetContext(current, versionId)
+  const { brief: currentBrief, version: approved } = shortFilmAssetContext(current, versionId)
+  if (textModelActive) await ensureShortFilmAssetIntent(id.data, accountId, currentBrief, approved)
   await generateAssetRequirements(id.data, versionId, accountId)
 
   res.json(await changeProject(id.data, accountId, async (record, client) => {
     const { brief, version } = shortFilmAssetContext(record, versionId)
     const requirements = record.assetRequirements
     if (requirements?.scriptVersionId !== versionId) throw new HttpError(409, '资产需求已变化，请刷新后重试。')
-    const sceneTitles = new Map(version.scenes.map(scene => [scene.id, scene.title]))
     let assetCount = 0
     const referenceId = brief.referenceMediaId
     if (referenceId && !record.assets.some(asset => !asset.archivedAt && asset.type === 'style'
@@ -520,12 +524,11 @@ projectRouter.post('/:id/short-film/assets', async (req, res) => {
       record.assets.push({ id: randomUUID(), type: 'style', name: '创作参考图', versions: [reference], approvedVersionId: null })
       assetCount++
     }
-    for (const { type, name, sceneIds, existingAssetId } of requirements.items) {
+    for (const requirement of requirements.items) {
+      const { type, name, existingAssetId } = requirement
       if (existingAssetId) continue
-      if (!assetName.safeParse(name).success) throw new HttpError(422, '请将剧本中的角色或场景名称缩短到 120 字以内。')
-      const scenes = sceneIds.map(sceneId => sceneTitles.get(sceneId)).filter(Boolean).join('、')
-        .slice(0, 3600).replace(/[\uD800-\uDBFF]$/u, '')
-      const description = `${type === 'character' ? '角色' : '场景'}：${name}\n出现场次：${scenes}\n视觉风格：${brief.visualStyle}`
+      if (!assetName.safeParse(name).success) throw new HttpError(422, '请将剧本资产名称缩短到 120 字以内。')
+      const description = shortFilmAssetDescription(requirement, version.scenes, brief)
       record.assets.push({ id: randomUUID(), type, name, versions: [newAssetVersion(record, type, { description })], approvedVersionId: null })
       assetCount++
     }
@@ -955,6 +958,12 @@ projectRouter.patch('/:id/shots/:shotId', async (req, res) => {
 projectRouter.post('/:id/shots/:shotId/manifests', async (req, res) => {
   const input = manifestCompileInput.parse(req.body ?? {})
   const user = res.locals.user as User
+  let direction: ShotManifest['shotDirection']
+  if (textModelActive && input.kind) {
+    const current = await readOwnedProject(uuid.parse(req.params.id), user.id)
+    if (current.archivedAt) throw new HttpError(409, '请先恢复已归档的项目。')
+    direction = await prepareShotDirection(current, req.params.shotId)
+  }
   res.json(await changeProject(req.params.id, user.id, async (record, client) => {
     const shot = findShot(record, req.params.shotId)
     requireActiveShot(shot)
@@ -967,6 +976,9 @@ projectRouter.post('/:id/shots/:shotId/manifests', async (req, res) => {
     const effectiveBindings: ShotAssetBinding[] = projectStyle
       ? [...shot.bindings, { ...projectStyle, direction: '', localChange: 'locked' }]
       : shot.bindings
+    if (direction && shotDirectionInput(record, shot.id)?.sourceHash !== direction.sourceHash) {
+      throw new HttpError(409, '解读期间分镜或场记已修改，请用当前版本重新准备。')
+    }
     const baseline = {
       projectId: req.params.id.toLowerCase(),
       shot,
@@ -974,6 +986,8 @@ projectRouter.post('/:id/shots/:shotId/manifests', async (req, res) => {
         scriptVersionId: version.id, sceneId: scene.id, title: scene.title, text: version.text.slice(start, end), start, end,
       },
       assets: bindingDetails(record, effectiveBindings),
+      ...(record.shortFilm?.creativeIntent ? { creativeIntent: record.shortFilm.creativeIntent } : {}),
+      ...(direction ? { shotDirection: direction } : {}),
       ...(projectStyle ? { projectStyle } : {}),
     }
     const starter = input.kind && !input.useApprovedImage && !effectiveBindings.length && !shot.composition && !record.storyEvents?.length

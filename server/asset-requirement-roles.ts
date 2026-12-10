@@ -1,15 +1,15 @@
 import { z } from 'zod'
 import { HttpError } from './http.ts'
-import { mayBeLegacyCharacterCue } from './script.ts'
+import { classifyScriptLine, explicitScriptProps, mayBeLegacyCharacterCue, scriptActionCue } from './script.ts'
 
 export interface AssetScriptSource {
   versionId: string
-  scenes: Array<{ id: string; title: string; location: string; characters: string[] }>
+  scenes: Array<{ id: string; title: string; location: string; characters: string[]; props?: string[] }>
 }
 
 const uuid = z.uuid()
 const itemSchema = z.strictObject({
-  type: z.enum(['character', 'location']),
+  type: z.enum(['character', 'location', 'prop']),
   name: z.string().refine((name) => Boolean(name.trim()) && !/[\0\uD800-\uDFFF]/u.test(name)),
   sceneIds: z.array(uuid).min(1),
 })
@@ -28,17 +28,60 @@ export function assetRequirementNameKey(name: string) {
   return name.normalize('NFKC').trim().toLowerCase()
 }
 
+// Naming a room's interior in a later scene does not introduce another set.
+// Keep exterior shots and named subspaces (e.g. 控制室门外 or 控制室储藏间) distinct.
+export function assetRequirementKey(type: string, name: string) {
+  const key = assetRequirementNameKey(name)
+  return type === 'location' ? key.replace(/(室|厅|间|舱|厢)(?:内部|内景|内)$/u, '$1') : key
+}
+
+// Only names identified by the creator or the intent pass can become inferred props.
+// Restrict that match to visible action. Dialogue, captions and sound cues may merely mention an object.
+function visibleAction(text: string) {
+  return text.split(/\r\n?|\n/u).filter(line => {
+    const content = line.trim()
+    return classifyScriptLine(content)?.kind === 'action' && !scriptActionCue(content)?.productionText
+      && !/^(?:环境声|环境音|音效|sfx)[ \t]*[:：]/iu.test(content)
+  }).map(assetRequirementNameKey)
+}
+
 // Reconcile legacy inferred labels without changing the approved source or deleting its assets.
 export function reconcileCharacterRequirements(items: Requirement[], source: AssetScriptSource): Requirement[] {
   return items.some(item => item.type === 'character' && mayBeLegacyCharacterCue(item.name))
     ? extractAssetRequirements(source).items : items
 }
 
+export function reconcileScriptRequirements(
+  items: Requirement[], source: AssetScriptSource, sceneTexts: Map<string, string>,
+  knownProps: readonly string[], fixtures: readonly string[], knownCharacters: readonly string[] = [],
+): Requirement[] {
+  // Older published plans have no prop entries. Only add concrete props grounded in this version.
+  const named = new Set([...knownProps, ...[...sceneTexts.values()].flatMap(explicitScriptProps)])
+  const fixed = new Set(fixtures.map(assetRequirementNameKey).filter(Boolean))
+  const fixedNames = [...fixed].sort((left, right) => right.length - left.length)
+  const scenes = source.scenes.map(scene => {
+    const text = sceneTexts.get(scene.id) ?? ''
+    const action = visibleAction(text)
+    // A short prop name can also occur inside the name of a fixed installation.
+    const propAction = action.map(line => fixedNames.reduce((rest, name) => rest.replaceAll(name, ' '), line))
+    const inAction = (name: string, lines: string[]) => lines.some(line => line.includes(assetRequirementNameKey(name)))
+    const props = [...new Set([...explicitScriptProps(text), ...[...named].filter(name => inAction(name, propAction))])]
+      .filter(name => !fixed.has(assetRequirementNameKey(name)))
+    return { ...scene, props, characters: [...new Set([...scene.characters, ...knownCharacters.filter(name => inAction(name, action))])] }
+  })
+  if (!knownCharacters.length && !named.size && !items.some(item => item.type === 'prop')) {
+    return reconcileCharacterRequirements(items, source)
+  }
+  return extractAssetRequirements({ ...source, scenes }).items
+}
+
 function unresolvedName(type: Requirement['type'], key: string) {
   const compact = key.replace(/[\s:_()[\]【】—–-]+/gu, '').replace(/[.!?。…]+$/u, '')
   if (!compact || /^[.?。…·]+$/u.test(compact) || unresolved.test(compact)) return true
+  if (type === 'prop' && /^(?:无|没有|暂无|无需|不需|不涉及|不单列)(?:任何)?(?:独立|关键|特殊)?(?:道具|物件)?$/u.test(compact)) return true
   const labels = type === 'location'
     ? /^(?:拍摄地点|场景地点|场景|地点|location|place|scene)|(?:拍摄地点|场景地点|场景|地点|location|place|scene)$/gu
+    : type === 'prop' ? /^(?:关键道具|道具|props?)|(?:关键道具|道具|props?)$/gu
     : /^(?:出场人物|出场角色|人物|角色|姓名|character|cast|name)|(?:出场人物|出场角色|人物|角色|姓名|character|cast|name)$/gu
   const detail = compact.replace(labels, '')
   return !detail || unresolved.test(detail) || (type === 'location' && ordinalScene.test(compact))
@@ -55,7 +98,7 @@ export function extractAssetRequirements(source: AssetScriptSource): AssetRequir
 
   function add(type: Requirement['type'], rawName: string, sceneId: string) {
     const name = rawName.trim()
-    const key = assetRequirementNameKey(name)
+    const key = assetRequirementKey(type, name)
     if (unresolvedName(type, key)) return
     const identity = `${type}:${key}`
     const prior = items.get(identity)
@@ -74,6 +117,7 @@ export function extractAssetRequirements(source: AssetScriptSource): AssetRequir
     sceneIds.add(identity)
     for (const character of scene.characters) add('character', character, scene.id)
     add('location', scene.location, scene.id)
+    for (const prop of scene.props ?? []) add('prop', prop, scene.id)
   }
 
   return assetRequirementProposalSchema.parse({

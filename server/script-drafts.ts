@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { outlineDuration } from '../shared/domain.ts'
+import { creativeIntentSchema } from '../shared/creative-intent.ts'
 import { AgentToolError, createAgentToolDispatcher } from './agent-tools.ts'
 import { claimWorkflowStep, finishWorkflowStep } from './agent-workflow.ts'
 import type { StepClaim, WorkflowRun } from './agent-workflow.ts'
 import { recordProjectEvent } from './audit.ts'
+import { intentWorkflowTimeoutMs, understandCreativeIntent } from './creative-intent.ts'
 import { pool, transaction } from './db.ts'
 import { HttpError } from './http.ts'
 import { draftIdea, ideaPlanSchema, planIdea, reviewIdea } from './idea-roles.ts'
@@ -49,9 +51,11 @@ const workflows: Record<DraftMode, DraftFlow> = {
 
 const workflowVersion = 1
 const defaultDurationSeconds = outlineDuration.default
+const generationSchema = z.strictObject({ source: z.literal('provider'), model: z.string().min(1).max(128), totalTokens: z.number().int().nonnegative().optional() })
+const intentHandoff = z.strictObject({ intent: creativeIntentSchema, generation: generationSchema.optional() })
 const proposalSchema = z.strictObject({
   planId: z.uuid(), text: z.string().min(1).max(MAX_SCRIPT_LENGTH),
-  generation: z.strictObject({ source: z.literal('provider'), model: z.string().min(1).max(128), totalTokens: z.number().int().nonnegative().optional() }).optional(),
+  generation: generationSchema.optional(), creativeIntent: creativeIntentSchema.optional(),
 })
 type Proposal = z.infer<typeof proposalSchema>
 type WriterSource = 'local' | 'provider'
@@ -82,7 +86,10 @@ async function prepareDraft(client: PoolClient, projectId: string, accountId: st
   if (!source && !input) throw new HttpError(409, '请先保存原始输入。')
   const brief = await readShortFilmBrief(client, projectId)
   if (!source) ensureShortFilmBriefConfirmed(brief)
-  const filmTiming = brief?.confirmedAt ? { durationSeconds: brief.durationSeconds, shotMode: brief.shotMode } : undefined
+  const filmTiming = brief?.confirmedAt ? {
+    durationSeconds: brief.durationSeconds, shotMode: brief.shotMode, aspect: brief.aspect,
+    visualStyle: brief.visualStyle, creativeIntent: brief.creativeIntent, confirmedAt: brief.confirmedAt,
+  } : undefined
 
   const scriptId = source?.id ?? randomUUID()
   const scope = { projectId, accountId, scriptId, versionId: null, workflowKey, workflowVersion, mode }
@@ -163,7 +170,10 @@ async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftA
   if (claim.step === planStep) {
     const source = await tool('script.draft.source', {})
     if (!('scriptId' in source) || source.scriptId !== run.scriptId || source.mode !== run.mode) throw new Error('Missing draft source')
-    return { kind: 'story_plan', payload: flow.plan(source.text, run.durationSeconds) }
+    if (run.writerSource === 'local') return { kind: 'story_plan', payload: flow.plan(source.text, run.durationSeconds) }
+    const interpretation = run.filmTiming?.creativeIntent ? { intent: run.filmTiming.creativeIntent }
+      : await understandCreativeIntent({ operation: '将创作材料写成可拍摄剧本', source: source.text, context: run.filmTiming })
+    return { kind: 'story_plan', payload: { ...flow.plan(source.text, run.durationSeconds), interpretation } }
   }
 
   const planning = await tool('handoff.read', { artifactId: claim.inputs[planStep] })
@@ -173,13 +183,20 @@ async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftA
   if (run.mode === 'outline' && planning.payload.durationSeconds !== run.durationSeconds) {
     throw new Error('Outline plan has the wrong duration')
   }
+  const { interpretation: savedIntent, ...plan } = planning.payload
   if (claim.step === draftStep) {
     if (run.writerSource === 'provider') {
+      const source = flow.readSource(plan)
+      // Plans saved before intent interpretation can still be resumed.
+      const interpretation = savedIntent ? intentHandoff.parse(savedIntent)
+        : await understandCreativeIntent({ operation: '继续编写剧本', source, context: run.filmTiming })
       const written = await expandWithTextModel(
-        run.mode, flow.readSource(planning.payload), run.durationSeconds, run.filmTiming, planning.payload,
+        run.mode, source, run.durationSeconds, run.filmTiming, plan, interpretation.intent,
       )
       checkProviderDraft(written.text, run.filmTiming)
-      return { kind: 'script_proposal', payload: { planId: planning.artifactId, ...written } }
+      return { kind: 'script_proposal', payload: { planId: planning.artifactId, text: written.text,
+        generation: combineTextGeneration(written.generation, interpretation.generation ? [interpretation.generation] : []),
+        creativeIntent: interpretation.intent } }
     }
     return { kind: 'script_proposal', payload: { planId: planning.artifactId, text: flow.write(planning.payload) } }
   }
@@ -194,18 +211,21 @@ async function executeDraftStep(run: DraftRun, claim: StepClaim): Promise<DraftA
   const proposal = proposalSchema.parse(writing.payload)
   if (proposal.planId !== planning.artifactId) throw new Error('Draft refers to a different story plan')
   if (Boolean(proposal.generation) !== (run.writerSource === 'provider')) throw new Error('Draft writer source mismatch')
-  if (proposal.generation && flow.readSource(planning.payload) !== source.text) throw new Error('Draft source did not match the plan')
+  if (proposal.generation && flow.readSource(plan) !== source.text) throw new Error('Draft source did not match the plan')
   if (proposal.generation) {
     // A saved proposal may come from an earlier writer that did not require timing annotations.
     checkProviderDraft(proposal.text)
+    const interpretation = proposal.creativeIntent ? { intent: proposal.creativeIntent, generation: undefined }
+      : await understandCreativeIntent({ operation: '审阅已有编剧草稿', source: source.text, context: run.filmTiming })
     const reviewed = await reviewScriptWithTextModel(
-      run.mode, source.text, planning.payload, proposal.text, run.durationSeconds, run.filmTiming,
+      run.mode, source.text, plan, proposal.text, run.durationSeconds, run.filmTiming, interpretation.intent,
     )
     const review = checkProviderDraft(reviewed.text, run.filmTiming)
     const finalProposal: Proposal = {
       ...proposal,
       text: reviewed.text,
-      generation: combineTextGeneration(reviewed.generation, [proposal.generation]),
+      creativeIntent: interpretation.intent,
+      generation: combineTextGeneration(reviewed.generation, interpretation.generation ? [proposal.generation, interpretation.generation] : [proposal.generation]),
     }
     return {
       kind: 'review_report',
@@ -232,6 +252,11 @@ async function publishDraft(client: PoolClient, run: DraftRun, proposal: Proposa
     ...(proposal.generation ? { generation: proposal.generation } : {}),
   }
   await writeProjectState(client, run.projectId, run.accountId, previous, { ...previous, versions: [version] }, false)
+  if (proposal.creativeIntent && run.filmTiming?.confirmedAt) {
+    await client.query(`UPDATE manju_domain.short_film_briefs SET creative_intent = $2::jsonb
+      WHERE project_id = $1 AND creative_intent IS NULL AND date_trunc('milliseconds', confirmed_at) = $3::timestamptz`,
+    [run.projectId, JSON.stringify(proposal.creativeIntent), run.filmTiming.confirmedAt])
+  }
   await client.query(`
     INSERT INTO manju_domain.${workflows[run.mode].resultTable}
       (project_id, episode_id, script_id, run_id, draft_version_id, review_id)
@@ -248,8 +273,8 @@ async function publishDraft(client: PoolClient, run: DraftRun, proposal: Proposa
 export async function generateScriptDraft(projectId: string, accountId: string, mode: DraftMode, input?: DraftRequest) {
   const run = await transaction(client => prepareDraft(client, projectId, accountId, mode, input))
   const extendedLease = run.writerSource === 'provider' ? {
-    steps: [`${run.workflowKey}.draft`, `${run.workflowKey}.review`],
-    seconds: scriptModelTimeoutMs / 1000 + 30,
+    steps: [`${run.workflowKey}.plan`, `${run.workflowKey}.draft`, `${run.workflowKey}.review`],
+    seconds: (intentWorkflowTimeoutMs + scriptModelTimeoutMs) / 1000 + 30,
   } : undefined
   for (let index = 0; index < 3; index++) {
     const claim = await claimWorkflowStep(run, extendedLease)
@@ -279,7 +304,7 @@ export async function generateScriptDraft(projectId: string, accountId: string, 
 
 function modelWriterLease(run: { workflowKey: string }) {
   // Keep the writer exclusively claimed until its HTTP deadline and the result transaction finish.
-  return { step: `${run.workflowKey}.draft`, seconds: scriptModelTimeoutMs / 1000 + 30 }
+  return { step: `${run.workflowKey}.draft`, seconds: (intentWorkflowTimeoutMs + scriptModelTimeoutMs) / 1000 + 30 }
 }
 
 export async function rewriteScriptWithModel(projectId: string, accountId: string, baseVersionId: string, requestId: string) {
@@ -336,7 +361,10 @@ export async function rewriteScriptWithModel(projectId: string, accountId: strin
   let written: Awaited<ReturnType<typeof expandWithTextModel>>
   try {
     // Only idea and outline sources reach this point. The original remains linked to the new version.
-    written = await expandWithTextModel(source.mode === 'outline' ? 'outline' : 'idea', source.text, shortFilm?.durationSeconds, shortFilm)
+    const interpretation = shortFilm?.creativeIntent ? { intent: shortFilm.creativeIntent, generation: undefined }
+      : await understandCreativeIntent({ operation: '按创意或大纲重新编写剧本', source: source.text, context: shortFilm?.synopsis })
+    written = await expandWithTextModel(source.mode === 'outline' ? 'outline' : 'idea', source.text, shortFilm?.durationSeconds, shortFilm, undefined, interpretation.intent)
+    if (interpretation.generation) written.generation = combineTextGeneration(written.generation, [interpretation.generation])
     checkProviderDraft(written.text, shortFilm)
   } catch (error) {
     await finishWorkflowStep(run, claim, 'text_model_failed')

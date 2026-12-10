@@ -283,7 +283,7 @@ const archived = await post(`${projectPath}/archive`, { archived: true })
 assert.equal((await get('/projects?archived=true')).find(project => project.id === id)?.mode, 'short-film')
 await save(id, { ...briefInput, revision: archived.revision }, 409)
 
-const original = '\r\n第1场：旧车站\r\n林夏：请留下这张纸🌸。\r\n\r\n第2场：回家路上\r\n周言：她会找到纸条。\r\n  '
+const original = '\r\n第1场：旧车站\r\n道具：车票夹（黄铜夹扣）\r\n动作：林夏把车票夹放回柜子，顶灯继续亮着。\r\n林夏：请留下这张纸🌸。\r\n\r\n第2场：回家路上\r\n周言：她会找到纸条。\r\n  '
 const imported = await post('/projects', {
   title: '试读原稿', shortFilm: { sourceMode: 'import', sourceText: original },
 }, 201)
@@ -321,10 +321,13 @@ const manual = await post(`${importedPath}/assets`, {
 const matchingAsset = manual.assets[0]
 const designed = await post(designPath, { versionId })
 assert.equal(designed.assetRequirements.scriptVersionId, versionId)
-assert.equal(designed.assets.length, 5)
+assert.equal(designed.assets.length, 6)
 assert.deepEqual(designed.assets[0], matchingAsset, 'Recognized pre-existing assets must be preserved.')
 assert(designed.assets.every(asset => asset.approvedVersionId === null && asset.versions.length === 1))
 const firstLocation = designed.assets.find(asset => asset.type === 'location' && asset.name === '旧车站')
+const ticketCase = designed.assets.find(asset => asset.type === 'prop' && asset.name === '车票夹')
+assert(ticketCase?.versions[0].description.includes('黄铜夹扣'))
+assert(!designed.assets.some(asset => asset.name === '顶灯' || asset.name === '道具'))
 const secondLocation = designed.assets.find(asset => asset.type === 'location' && asset.name === '回家路上')
 const unapprovedCharacter = designed.assets.find(asset => asset.type === 'character' && asset.name === '周言')
 const referenceStyle = designed.assets.find(asset => asset.type === 'style')
@@ -332,12 +335,13 @@ assert(firstLocation && secondLocation && unapprovedCharacter && referenceStyle)
 assert.deepEqual(referenceStyle.versions[0].mediaIds, [referenceId])
 assert(firstLocation.versions[0].description.includes('出现场次：第1场：旧车站'))
 assert(firstLocation.versions[0].description.includes('视觉风格：复古水彩'))
+assert(firstLocation.versions[0].description.includes('顶灯继续亮着'))
 assert.deepEqual((await post(designPath, { versionId })).assets, designed.assets, 'Repeat generation reuses prior drafts.')
 const importedDesign = await confirmStage('asset-design', designed, 'asset-images')
 const importedCheckpoint = (stage, revision, status = 200) =>
   post(`${importedPath}/short-film/checkpoints`, { stage, revision }, status)
 await importedCheckpoint('asset-images', importedDesign.revision, 409)
-for (const asset of [firstLocation, secondLocation, matchingAsset, referenceStyle]) {
+for (const asset of [firstLocation, secondLocation, matchingAsset, referenceStyle, ticketCase]) {
   const approved = await post(`${importedPath}/assets/${asset.id}/approve`, { versionId: asset.versions[0].id })
   if (asset === referenceStyle) assert.equal(approved.defaultStyle.assetId, referenceStyle.id)
 }
@@ -351,7 +355,7 @@ const manifest = (await post(`${importedPath}/shots/${bound.shots[0].id}/manifes
 assert(manifest.referenceMedia.some(reference => reference.mediaId === referenceId))
 for (const shot of bound.shots.filter(shot => shot.sceneId === firstScene.id)) {
   assert.deepEqual(shot.bindings.map(({ assetId, versionId }) => [assetId, versionId]), [
-    [firstLocation.id, firstLocation.versions[0].id], [matchingAsset.id, matchingAsset.versions[0].id],
+    [firstLocation.id, firstLocation.versions[0].id], [matchingAsset.id, matchingAsset.versions[0].id], [ticketCase.id, ticketCase.versions[0].id],
   ])
 }
 assert(bound.shots.some(shot => shot.sceneId === secondScene.id))

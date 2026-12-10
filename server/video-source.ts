@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { ShotManifest, ShotVideoSource } from '../shared/domain.ts'
+import { agnesHostedImageUrl, hostedKeyframeBaseUrl } from './agnes.ts'
 import { HttpError } from './http.ts'
 
 type ImageRow = {
@@ -39,10 +40,10 @@ export async function pinApprovedVideoSource(
 
 export async function readPinnedVideoSource(
   database: Pick<PoolClient, 'query'>, manifest: ShotManifest, source: ShotVideoSource, includeBytes: boolean,
-): Promise<Buffer | null> {
-  const { rows: [keyframe] } = await database.query<ImageRow & { content: Buffer | null }>(`
+) {
+  const { rows: [keyframe] } = await database.query<ImageRow & { content: Buffer | null; agnes_image_url: string | null; agnes_image_base_url: string | null }>(`
     SELECT candidate.id AS candidate_id, media.id AS media_id, media.sha256, media.mime_type, media.size_bytes,
-           CASE WHEN $5::boolean THEN bytes.content END AS content
+           CASE WHEN $5::boolean THEN bytes.content END AS content, bytes.agnes_image_url, bytes.agnes_image_base_url
     FROM manju_domain.shot_candidates candidate
     JOIN manju_domain.media_files media ON (media.project_id, media.id) = (candidate.project_id, candidate.media_id)
     JOIN public.project_media bytes ON (bytes.project_id, bytes.id) = (media.project_id, media.id)
@@ -56,5 +57,7 @@ export async function readPinnedVideoSource(
     || createHash('sha256').update(keyframe.content).digest('hex') !== source.sha256)) {
     throw new HttpError(409, '这份视频清单的首帧文件校验未通过。')
   }
-  return keyframe.content
+  const hostedUrl = keyframe.agnes_image_url && keyframe.agnes_image_base_url === hostedKeyframeBaseUrl
+    ? agnesHostedImageUrl(keyframe.agnes_image_url)?.href : undefined
+  return { bytes: keyframe.content, hostedUrl }
 }

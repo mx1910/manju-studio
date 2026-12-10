@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import type { AssetScriptSource } from './asset-requirement-roles.ts'
-import { reconcileSceneCharacters } from './script.ts'
+import { explicitScriptProps, reconcileSceneCharacters } from './script.ts'
 
 type AgentRole = 'planner' | 'writer' | 'asset' | 'storyboard' | 'reviewer' | 'director'
 type AgentToolCode = 'unknown_tool' | 'invalid_arguments' | 'inactive_lease' | 'forbidden' | 'unavailable' | 'storage_error'
@@ -267,9 +267,11 @@ export function createAgentToolDispatcher(database: Pick<PoolClient, 'query'>, l
         if (!parsed.success) throw new AgentToolError('invalid_arguments')
         const source = await read<StoredAssetScript>(assetRequirementRoles, assetRequirementQuery, [parsed.data.artifactId ?? null])
         // Compare UTF-16 scene offsets locally and expose only approved asset metadata to the role.
-        const assetScenes = source.assetScenes.map(({ id, title, location, characters, start, end }) => ({
-          id, title, location, characters: reconcileSceneCharacters(characters, source.text.slice(start, end)),
-        }))
+        const assetScenes = source.assetScenes.map(({ id, title, location, characters, start, end }) => {
+          const sceneText = source.text.slice(start, end)
+          const props = explicitScriptProps(sceneText)
+          return { id, title, location, characters: reconcileSceneCharacters(characters, sceneText), ...(props.length ? { props } : {}) }
+        })
         return { versionId: source.versionId, assetScenes } satisfies AssetScriptMetadata
       }
       case 'asset.readApproved': {

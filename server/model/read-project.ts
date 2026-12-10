@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg'
 import type { Asset, AssetProfile, AssetRequirement, AssetVersion, Project, ProjectMedia, ProjectSummary, ScriptScene, ScriptSuggestion, ScriptVersion, Shot, ShotManifest, SourceScript, StoryEvent } from '../../shared/domain.ts'
-import { assetRequirementNameKey, reconcileCharacterRequirements } from '../asset-requirement-roles.ts'
+import { assetRequirementKey, reconcileScriptRequirements } from '../asset-requirement-roles.ts'
 import { readSceneSegments, reconcileSceneCharacters } from '../script.ts'
 import type { ScriptAnalysis } from '../script-analysis.ts'
 import { readShortFilmBrief } from '../short-film.ts'
@@ -267,10 +267,19 @@ export async function readProjectState(client: PoolClient, projectId: string): P
   const catalog = new Map<string, string>()
   for (const { kind, name, id, archived_at } of assetRows) {
     if (archived_at) continue
-    const key = `${kind}/${assetRequirementNameKey(name)}`
+    const key = `${kind}/${assetRequirementKey(kind, name)}`
     if (!catalog.has(key)) catalog.set(key, id)
   }
   const versionsByAsset = groupBy(assetVersionRows, (row) => row.asset_id)
+  const requirementScenes = requirements ? scenesByVersion.get(requirements.script_version_id) ?? [] : []
+  const approvedText = requirements ? scriptsById.get(requirements.script_version_id) ?? '' : ''
+  const selectedAssets = new Set(shortFilm?.additionalAssetIds ?? [])
+  const intent = shortFilm?.confirmedAt && shortFilm.assetIntent?.scriptVersionId === requirements?.script_version_id
+    ? shortFilm.assetIntent?.intent : undefined
+  const knownProps = [
+    ...(intent?.props ?? []),
+    ...assetRows.filter(asset => asset.kind === 'prop' && !asset.archived_at && selectedAssets.has(asset.id)).map(asset => asset.name),
+  ]
 
   return {
      ...(shortFilm ? {
@@ -290,10 +299,11 @@ export async function readProjectState(client: PoolClient, projectId: string): P
     approvedScriptId: origin?.approved_script_id ?? null,
     ...(requirements ? { assetRequirements: {
       scriptVersionId: requirements.script_version_id,
-      items: reconcileCharacterRequirements(requirements.items, {
-        versionId: requirements.script_version_id, scenes: scenesByVersion.get(requirements.script_version_id) ?? [],
-      }).map((item) => {
-        const existingAssetId = catalog.get(`${item.type}/${assetRequirementNameKey(item.name)}`)
+      items: reconcileScriptRequirements(requirements.items, {
+        versionId: requirements.script_version_id, scenes: requirementScenes,
+      }, new Map(requirementScenes.map(scene => [scene.id, approvedText.slice(scene.source_start, scene.source_end)])),
+      knownProps, intent?.sceneFixtures ?? [], intent?.characters ?? []).map((item) => {
+        const existingAssetId = catalog.get(`${item.type}/${assetRequirementKey(item.type, item.name)}`)
         return existingAssetId ? { ...item, existingAssetId } : item
       }),
     } } : {}),

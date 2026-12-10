@@ -163,7 +163,7 @@ function advance() {
         <template v-else-if="active.key === 'storyboard' || active.key === 'keyframes' || active.key === 'videos'">
           <button v-if="active.key === 'storyboard' && !active.ready" class="button primary film-step-action" type="button"
             :disabled="locked" @click="emit('createShots')">{{ busy ? '正在准备…' : '生成分镜草案' }}</button>
-          <FilmShotsStage v-else :key="active.key" :project="project" :busy="locked" :stage="active.key" :production="production"
+          <FilmShotsStage v-else :key="active.key" :project="project" :busy="locked" :stage="active.key" :production="production" :text-model="textModel"
             @select-shot="shotTarget = $event" @busy-change="panelBusy = $event" @project-change="emit('projectChange', $event)"
             @production-change="refreshProduction" />
         </template>

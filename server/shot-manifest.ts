@@ -15,7 +15,7 @@ export const manifestCompileInput = z.strictObject({
 }).refine(input => !input.useApprovedImage || input.kind === 'video')
 
 type ExistingManifest = Omit<ShotManifest, 'id' | 'hash' | 'createdAt'>
-type Baseline = Pick<ShotManifest, 'projectId' | 'shot' | 'source' | 'assets' | 'projectStyle'>
+type Baseline = Pick<ShotManifest, 'projectId' | 'shot' | 'source' | 'assets' | 'projectStyle' | 'creativeIntent' | 'shotDirection'>
 type Reference = NonNullable<ShotManifest['referenceMedia']>[number]
 
 function contentOf({ id: _id, hash: _hash, createdAt: _createdAt, ...content }: ShotManifest): ExistingManifest {

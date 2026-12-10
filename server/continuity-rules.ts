@@ -1,5 +1,5 @@
 import type { ScriptVersion, ShotManifest, ShotRuleFinding } from '../shared/domain.ts'
-import { assetRequirementNameKey, extractAssetRequirements } from './asset-requirement-roles.ts'
+import { assetRequirementKey, extractAssetRequirements } from './asset-requirement-roles.ts'
 
 function checkSource(manifest: ShotManifest, version: ScriptVersion | undefined, findings: ShotRuleFinding[]) {
   const { shot, source } = manifest
@@ -21,10 +21,10 @@ function checkSource(manifest: ShotManifest, version: ScriptVersion | undefined,
     findings.push({ code: 'source_slice_mismatch', severity: 'error', message: '生产清单的原文范围或内容与锁定的剧本不一致。' })
   }
 
-  const characters = new Set(manifest.assets.filter(({ type }) => type === 'character').map(({ name }) => assetRequirementNameKey(name)))
-  const locations = new Set(manifest.assets.filter(({ type }) => type === 'location').map(({ name }) => assetRequirementNameKey(name)))
+  const characters = new Set(manifest.assets.filter(({ type }) => type === 'character').map(({ type, name }) => assetRequirementKey(type, name)))
+  const locations = new Set(manifest.assets.filter(({ type }) => type === 'location').map(({ type, name }) => assetRequirementKey(type, name)))
   for (const { type, name } of extractAssetRequirements({ versionId: version.id, scenes: [scene] }).items) {
-    const key = assetRequirementNameKey(name)
+    const key = assetRequirementKey(type, name)
     if (type === 'character' && !characters.has(key)) {
       findings.push({ code: 'character_missing', severity: 'warning', message: `此场次的角色「${name}」未绑定到镜头。` })
     }

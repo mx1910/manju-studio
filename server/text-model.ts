@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { CreativeIntent } from '../shared/creative-intent.ts'
 import type { ScriptTextGeneration, ShortFilmBrief } from '../shared/domain.ts'
 import { outlineDuration } from '../shared/domain.ts'
 import { HttpError } from './http.ts'
@@ -120,13 +121,14 @@ export async function requestTextCompletion(messages: TextModelMessage[], task?:
 }
 
 export type ShortFilmScriptTiming = Pick<ShortFilmBrief, 'durationSeconds' | 'shotMode'>
+  & Partial<Pick<ShortFilmBrief, 'aspect' | 'visualStyle' | 'creativeIntent' | 'confirmedAt'>>
 
 type ScriptDraftMode = 'idea' | 'outline'
 
 function storyCraftGuidance(mode: ScriptDraftMode) {
   const sourceGuidance = mode === 'idea'
     ? [
-      '创意模式：以用户原文及其中的限制为依据，把输入发展成完整故事。包括无人、无对白、固定结局等要求。用符合原设定的事件、阻碍、变化和结果推进故事。',
+      '创意模式：从创意中的主体、观察角度、时空、媒介和观众应感受到的变化出发，先辨认作品追求的效果。保留无人、无对白、开放结尾、事实记录等明确设定。缺失细节按原作的叙述规则补足，纪实内容不编造人物经历或引语。',
       '让每个关键转折由人物的行动、已出现的物件或前文信息触发。不要为了反转临时增加秘密身份、巧合或未铺垫的新规则。',
     ]
     : [
@@ -136,14 +138,14 @@ function storyCraftGuidance(mode: ScriptDraftMode) {
   return [
     '先在内部建立清楚的戏剧因果，再直接交付完整剧本。不要输出构思过程、提纲、评价或写作说明。',
     ...sourceGuidance,
-    '开场尽快给出一个具体、可见或可听的异常、目标或未解决的问题。观众应能说清主角现在要做什么，以及继续不做会失去什么。',
-    '每场围绕一个可执行目标推进。写清阻碍如何改变局面、人物据此采取什么行动、行动造成什么新结果。场与场之间要有因果或明确的时间、地点转移。',
+    '开场给出观众能感知的起点。人物驱动的戏可用欲望与阻力；观察、抒情或非人主体可以用过程、环境或物件的具体变化。节奏、关系变化和信息揭示服从原作，不强加谜题、反转、危险或圆满结局。',
+    '每场选择值得留下的动作、观察或信息。写清变化前的状态、可拍到的经过、离开这场时的状态。跨场可用因果、时间推进、空间对应或原稿设计的并置连接；有意跳跃时给观众足够线索。',
     '人物要有可辨认的欲望、顾虑和选择。重要情绪通过停顿、视线、动作、物件处理和说话方式呈现，不用“他很悲伤”“气氛紧张”等抽象判断代替表演。',
     '对白要像具体的人在当下对另一个人说话。区分人物的用词、节奏和回避方式，使用潜台词与未说完的信息推进关系；避免对白复述画面、解释观众已知信息、齐声说教或连续口号。',
     '动作必须能拍、能演、能剪辑。交代人物在空间中的位置、动作对象、动作前后状态和必要的反应镜头。使用少量准确的感官细节建立场景，不堆砌形容词，不写无法呈现的内心独白。',
     '让声音、环境变化、静默或节奏停顿承担具体叙事作用。每个段落都应推动目标、冲突、信息或情绪，删除重复的确认动作、空泛旁白和只为凑长度的对白。',
     '追求具体、原创、可信的场景与人物关系。避免模板化的误会、巧合救场、突然告白、坏人自白和无铺垫反转；题材需要时也要提前给足线索并让结局由前文必然推出。',
-    '结尾要由主角的选择或可核对的新信息完成情绪回收。不要用“故事结束”“众人恍然大悟”或抽象感悟代替最后一个动作、画面或信息。',
+    '落在一个可见、可听或可核对的末态。人物选择、物件变化、沉默、开放的观察都可以成立；保留原作指定的结局和未解问题。连续场次沿用人物特征、服装、空间方位及道具状态，换装、移交、损坏或时间跳跃要给后续分镜能识别的依据。',
     '内容可以充分展开，不要为了省字把人物动机、关键动作、因果关系和情绪变化压缩成几句梗概；同时不重复表达已经明确的信息。',
   ]
 }
@@ -166,17 +168,20 @@ export function shortFilmScriptGuidance({ durationSeconds, shotMode }: ShortFilm
     '每场至少有明确的画面起点、推动变化和收束状态。让前一场制造的问题、线索或决定在后续场次产生可见影响。',
     '按镜头可执行的表演速度安排秒数，给观众看清关键动作、反应和线索的时间。不能为了满足时长删掉情节因果，也不能用重复走路、重复对视填满时长。',
     '对白用“角色名：对白”，动作和环境声各自独占一行。人物发言要留出对方听见、反应和作出选择的时间，不把长篇说明塞进短镜头。',
-    '片长较短时优先保留最有戏的冲突和一个清楚的情绪转变。场景数量服从故事需要与镜头时长限制，不为了凑场数拆碎连续动作。',
+    '片长较短时优先保留原作最重要的动作、观察或变化。场景数量服从题材、素材和镜头时长限制，不为了凑场数拆碎连续动作。',
   ].join('\n')
 }
 
 export function expandWithTextModel(
   mode: ScriptDraftMode, text: string, durationSeconds: number = outlineDuration.default,
-  shortFilm?: ShortFilmScriptTiming, storyPlan?: unknown,
+  shortFilm?: ShortFilmScriptTiming, storyPlan?: unknown, creativeIntent?: CreativeIntent,
 ) {
   const seconds = shortFilm?.durationSeconds ?? durationSeconds
   const instructions = [
-    `你是有院线短片和系列剧经验的中文编剧，交付一份结构完整、人物鲜明、可直接拍摄的 ${seconds} 秒剧本。`,
+    `你是中文编剧，依据创作者的意图交付一份可直接拍摄的 ${seconds} 秒剧本。用动作、视线和环境的起止状态，让观众不依赖说明就能理解原意。`,
+    '依据 creativeIntent 还原行为意图与指代关系。场景中的固定设施跟随地点；动作若表达维持原状，动作前后应保留该状态。仅将实际要持握、交接、跟拍或独立复现的物件作为道具。不得为已有的设施另造一件便携物，或把情绪、画外声、比喻画成实物。',
+    '有跨镜持续出现的角色时可用独占一行“人物：名称、名称”列出，包括没有台词的角色。有明确的独立关键道具时用独占一行“道具：名称、名称”并在实际使用处写清动作；没有则省略。固定设施和环境现象写进场景描述。',
+    '同一实际地点重复出场时保持场头的地点名称逐字一致。不同机位、空镜、有无人、光线变化写入动作行。场地或实质空间发生变化时再使用另一个地点名称。摄影说明写成完整动作句，避免把机位或灯光写成说话人。',
     ...storyCraftGuidance(mode),
     shortFilm ? shortFilmScriptGuidance(shortFilm)
       : [
@@ -190,6 +195,7 @@ export function expandWithTextModel(
     { role: 'user', content: JSON.stringify({
       inputType: mode === 'idea' ? '创意' : '剧本大纲',
       source: text,
+      creativeIntent, visualStyle: shortFilm?.visualStyle, aspect: shortFilm?.aspect,
       ...(mode === 'outline' && storyPlan ? { storyPlan } : {}),
       targetDurationSeconds: seconds,
     }) },
@@ -203,11 +209,13 @@ export async function reviewScriptWithTextModel(
   draft: string,
   durationSeconds: number,
   shortFilm?: ShortFilmScriptTiming,
+  creativeIntent?: CreativeIntent,
 ) {
   const seconds = shortFilm?.durationSeconds ?? durationSeconds
   const instructions = [
     '你是独立的资深中文剧本审稿人和剧本医生。你收到编剧草稿后必须亲自完成质量审查与必要的实质性修订，不是只做格式检查，也不是只给修改意见。',
-    '逐项检查故事因果、人物目标与行动、冲突升级、场次转折、人物弧线、对白潜台词、空间连续性、动作可拍性、情绪节奏、原创性、开头铺垫与结尾回收。检查每个场景是否产生新信息、压力、选择或后果。',
+    '先用 creativeIntent 和创作者的原话核对草稿：人物希望谁得到什么，是否改变或保持了正确对象的状态？空间设施是否被误写成另一个可携带物件？删掉没有依据的替代动作、角色或道具，确保开场与收束能够传达人的真正用意。',
+    '按原作类型和作者意图判断哪些维度适用：人物弧线、冲突与潜台词只用于确实需要它们的戏；观察性、纪实、无对白或非线性作品则检查事实、变化过程、节奏与留白。逐场检查动作可拍性、空间连续性、因果或有意的并置；核对同一人物服装、道具持有人与物件状态的变化是否有依据。',
     '删去套话、空泛形容、重复解释、无效动作、机械对白和只为凑时长的段落。把抽象情绪改成演员可表演、摄影可捕捉、剪辑可确认的细节。对白要贴合说话者身份和当下关系，不能用说明书式台词补叙事漏洞。',
     mode === 'outline'
       ? '输入大纲中的人物、事件、关键物件、信息揭示顺序和结局均为事实基线。修订时必须逐项保留并保持顺序，不得省略、调换或改写其含义，不得补入会改变原意的新人物、新背景或新结局。'
@@ -220,7 +228,7 @@ export async function reviewScriptWithTextModel(
   return requestTextCompletion([
     { role: 'system', content: instructions },
     { role: 'user', content: JSON.stringify({
-      inputType: mode === 'idea' ? '创意' : '剧本大纲', source, draft,
+      inputType: mode === 'idea' ? '创意' : '剧本大纲', source, draft, creativeIntent,
       ...(mode === 'outline' && storyPlan ? { storyPlan } : {}),
       targetDurationSeconds: seconds,
     }) },

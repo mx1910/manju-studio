@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { maxGenerationUnits } from '../shared/domain.ts'
 import { isOfficialAgnesOrigin } from '../shared/model-address.ts'
 import { publicOrigin } from './http.ts'
-import { isOfficialAgnesBaseUrl, modelApiEndpoint } from './model-endpoint.ts'
+import { desktopModelEnvironmentEnabled, isOfficialAgnesBaseUrl, modelApiEndpoint } from './model-endpoint.ts'
 import { readRuntimeModelSlot } from './runtime-model-slots.ts'
 import { readServerSecret } from './secrets.ts'
 
@@ -102,6 +102,7 @@ export const imageModelActive = Boolean(imageModelConfig)
 export const videoModelActive = videoModelConfigs.length > 0
 export const nativeVideoModelConfig = videoModelConfigs.find(config => config.protocol === 'agnes')
 export const agnesMediaOrigin = agnesConfig?.mediaOrigin ?? (nativeVideoModelConfig ? configuredAgnesMediaOrigin() : undefined)
+export const hostedKeyframeBaseUrl = desktopModelEnvironmentEnabled && !agnesMediaOrigin ? nativeVideoModelConfig?.baseUrl : undefined
 
 export class AgnesHttpError extends Error {
   readonly status: number
@@ -180,6 +181,25 @@ export async function downloadAgnesOutput(value: string, maxBytes: number, signa
   }
   const response = await fetch(url, { signal, redirect: 'error', headers: { Accept: 'video/mp4' } })
   return readResponse(response, maxBytes)
+}
+
+// Agnes documents this exact GCS bucket for image outputs. Other Google Storage buckets are unrelated.
+export function agnesHostedImageUrl(value: string): URL | undefined {
+  const url = value.length <= 8192 ? URL.parse(value) : null
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.hash) return
+  if (isOfficialAgnesOrigin(url.origin) || videoOutputOrigins.has(url.origin)
+    || (url.origin === 'https://storage.googleapis.com' && url.pathname.startsWith('/agnes-aigc/'))) return url
+}
+
+export async function downloadAgnesImage(value: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
+  const url = agnesHostedImageUrl(value)
+  if (!url) throw new AgnesOutputError(`Unrecognized Agnes image output origin: ${URL.parse(value)?.origin ?? 'invalid URL'}`)
+  try {
+    const response = await fetch(url, { signal, redirect: 'error', headers: { Accept: 'image/png, image/jpeg, image/webp' } })
+    return await readResponse(response, maxBytes)
+  } catch {
+    throw new AgnesOutputError('无法读取 Agnes 返回的图片地址，链接可能已经过期。')
+  }
 }
 
 export async function downloadCompatibleImage(baseUrl: string, value: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {

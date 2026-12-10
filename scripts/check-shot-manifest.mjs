@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 
 const appUrl = process.argv[2] ?? ''
@@ -431,6 +432,9 @@ try {
   await selectCandidate(editedCandidateId, { ...approveFirst, requestId: randomUUID(), expectedSelectionId: restored.id })
   const framedPlan = await json(videoPlanPath + '?manifestId=' + framed.id, 200, owner)
   assert.deepEqual(framedPlan.sourceImage, framed.generation.sourceImage)
+  assert(framed.referenceMedia.length > 0, 'Asset bindings stay in the locked manifest.')
+  assert.deepEqual(framedPlan.references, [], 'The approved first frame is the only image sent to the video model.')
+  assert.equal(framedPlan.referenceCount, 0)
   if (framedPlan.models.length) {
     const queued = await json(videoPlanPath + '/confirm', 200, owner, {
       manifestId: framed.id, manifestHash: framed.hash, providerId: 'local', modelId: 'video-placeholder',
@@ -501,6 +505,13 @@ try {
     assert.match(exported.headers.get('Cache-Control'), /no-store/u)
     const assembled = Buffer.from(await exported.arrayBuffer())
     assert.equal(assembled.toString('ascii', 4, 8), 'ftyp')
+    const decoded = spawnSync(process.env.MANJU_FFMPEG_PATH || 'ffmpeg',
+      ['-v', 'error', '-nostats', '-progress', 'pipe:1', '-i', 'pipe:0', '-map', '0:v', '-map', '0:a', '-f', 'null', '-'],
+      { input: assembled, encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+    assert.equal(decoded.status, 0, decoded.stderr)
+    const elapsedUs = [...decoded.stdout.matchAll(/^out_time_us=(\d+)\s*$/gmu)].at(-1)?.[1]
+    assert(Math.abs(Number(elapsedUs) / 1e6 - revised.durationSeconds) < 0.1,
+      'Exported picture and sound must end at the approved timeline, including clips with padded audio.')
     console.log(`Final video PASS: ${revisedOrder.length} approved clips, checked order and ownership, downloadable MP4.`)
   }
   console.log('SHOT-05 PASS: canonical manifests, verified media, world-state and revision pinning, concurrent replay, and immutable history.')

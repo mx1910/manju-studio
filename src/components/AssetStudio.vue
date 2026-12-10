@@ -328,7 +328,7 @@ function toggleAssetArchive() {
             </button>
           </li>
         </ul>
-        <p v-else-if="requirements" class="muted requirements-empty">没有提取到角色或场景需求。</p>
+        <p v-else-if="requirements" class="muted requirements-empty">这版剧本没有待建档的资产。</p>
       </section>
 
       <form v-if="creating" class="asset-form" @submit.prevent="submitAsset">

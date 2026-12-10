@@ -13,6 +13,7 @@ import { releaseGenerationReservation } from './generation-worker.ts'
 import { HttpError } from './http.ts'
 import { imageModelOptions } from './image-provider.ts'
 import { MAX_ASSET_REFERENCES } from './media.ts'
+import { assetProfileLines, assetTypeLabels } from './shot-visual-continuity.ts'
 
 const uuid = z.uuid().transform((value) => value.toLowerCase())
 const routeScope = z.object({ id: uuid, assetId: uuid })
@@ -56,7 +57,8 @@ type JobRow = {
 
 const jobColumns = `id, project_id, asset_id, base_version_id, requested_by, snapshot_sha256, state, reserved_units,
   actual_units, created_at, failure_code, result_version_id`
-const assetInstructions: Record<AssetType, string[]> = {
+// Keep the 0.5.0 wording byte-for-byte for outstanding single-job quotes adopted by a batch.
+const priorAssetInstructions: Record<AssetType, string[]> = {
   character: [
     '将画面制作成角色定妆设定图。只出现这一个角色，从头到脚完整入画，面部、双手、鞋履和关键服装细节均清晰可辨。',
     '角色自然站立或采用描述中有明确依据的姿势，身体正面或轻微四分之三朝向镜头。头部比例、肩胯关系、四肢长度、手指和脚部结构正确，体态符合年龄与职业。',
@@ -99,27 +101,9 @@ const assetInstructions: Record<AssetType, string[]> = {
     '不生成标题、字幕、标签、签名、品牌标志或水印。',
   ],
 }
-const profileLabels: Record<string, string> = {
-  appearance: '外观', physique: '体型', identifyingFeatures: '识别特征',
-  layout: '场景布局', fixedObjects: '固定物品', lighting: '光线',
-  clothing: '服装', makeup: '妆容', hair: '发型', accessories: '配饰', equipment: '装备',
-  shape: '外形', scale: '尺寸比例', state: '使用状态',
-  palette: '色彩', linework: '线条', realism: '写实程度', conventions: '风格规范',
-}
-const assetTypeLabels: Record<AssetType, string> = {
-  character: '角色', look: '外观造型', location: '场景', prop: '道具', style: '画风',
-}
-
 type AssetImagePromptContext = Pick<QuoteContext, 'kind' | 'name' | 'description' | 'details' | 'visual_style'>
 
-function assetProfileLines(version: AssetImagePromptContext): string[] {
-  return Object.entries(profileLabels).flatMap(([field, label]) => {
-    const value = version.details?.[field]
-    return typeof value === 'string' && value.trim() ? [`${label}：${value.trim()}`] : []
-  })
-}
-
-export function buildAssetImagePrompt(version: AssetImagePromptContext): string {
+function priorAssetImagePrompt(version: AssetImagePromptContext): string {
   const style = version.visual_style?.trim()
   const styleGuidance = style
     ? `${style}。准确执行媒介质感、线条处理、色彩关系、光线和细节密度。资产内容优先服从资产设定，视觉风格用于统一呈现方式。`
@@ -130,17 +114,46 @@ export function buildAssetImagePrompt(version: AssetImagePromptContext): string 
   return [
     '任务：为已确认的漫剧项目生成一张正式资产参考设定图，供后续分镜和画面生成重复引用。输出高质量、单一、完整的静态图像。',
     '这张图是连续性资产基准。名称和描述中的固定特征必须清楚、稳定、可重复识别，设计完整度优先于装饰数量。',
-    `资产类型：${assetTypeLabels[version.kind]}`,
+    `资产类型：${version.kind === 'look' ? '外观造型' : assetTypeLabels[version.kind]}`,
     `资产名称：${version.name.trim()}`,
     `资产设定：${version.description.trim()}`,
-    ...assetProfileLines(version),
+    ...assetProfileLines(version.details),
     `项目统一视觉风格：${styleGuidance}`,
     `构图要求：${formatGuidance}`,
-    ...assetInstructions[version.kind],
+    ...priorAssetInstructions[version.kind],
     '全图保持一个清晰主体、稳定透视、正确解剖与可信材质。重要识别特征需清楚呈现，画面内没有互相矛盾的版本、重复主体或意外裁切。',
     '细节层次要能支持后续镜头复现。保持轮廓、颜色分区、材质反应和关键标记一致，避免以无关背景效果降低资产辨识度。',
     '画面中不出现任何可读文字、字幕、字母、数字、签名、标志、水印、边框、界面元素或分格排版。',
   ].join('\n\n')
+}
+
+const designDirection: Record<AssetType, string> = {
+  character: '角色定妆设定图。一个角色、一种造型、一个清楚的姿势，完整保留其轮廓。真人、动物、机械与其他设定分别按其自身结构表现。优先清楚交代几项跨景别也能认出的标记，例如轮廓比例、面部或头部形态、发型或表面纹理、体表色块及其所在一侧。服装与配饰按文字保留层次、闭合方式、磨损位置和佩戴关系。不要为了套用站姿给非人角色加上人类四肢、鞋、制服或道具；同一角色的其他年龄或装扮不同时入画。',
+  look: '单套造型定版图。采用档案描述的穿戴者和体态，清楚交代每层服装从哪里覆盖到哪里、领口和袖口如何收束、扣合和配饰在哪一侧；留出可以辨认鞋履、发型和装备的空间。色块、面料反光和磨损要能在另一个机位下复现。服装不改变既定角色的脸、身形或物种；档案没有指定人物身份时，让造型本身承担视觉重点。不要同时展示多套搭配或多个视图。',
+  location: '场景环境概念图。在同一个机位建立可重复使用的空间：从已有设定选择最能辨认地点的地形或固定物，画清它与人物可能活动的位置、可通行方向和另一个地标的前后左右关系。保留尺度参照、主光来向、设定时段及材质。建筑、自然环境、抽象或非现实空间均遵循各自设定；场景是空旷地带就保留空旷，不凭空添加门窗、家具或人群。人物、短暂路过的物件只在设定明确要求时出现。',
+  prop: '单件道具设定图。按设定数量和组合关系完整呈现，选择最能同时读清外轮廓、关键部件和操作部位的一个角度。固定物件比例、材质和颜色；有卡扣、裂纹、刻度、标签、缺口或使用痕迹时，画清它位于哪一面以及相对尺寸。只表现一种明确的开合、完损或装载状态，把变化留给具体镜头。仅在说明要求时出现持有人；不要补出一件同类作对照，或把零部件拆成另一排展示。',
+  style: '项目画风样片。选一个符合设定的简单画面，让前后景、主体和背景同处一套视觉语言中，能辨认出线条或边缘、色块关系、光影过渡、表面纹理和细节密度。以明暗和留白体现主次；写实、平面、偶动画、绘画或混合媒介按项目要求执行。不要排出多个画格比较画风，不把样片中的人物、服装或陈设当作项目其他资产的固定内容。',
+}
+
+export function buildAssetImagePrompt(version: AssetImagePromptContext, characterLayout: 'four-view' | 'single-view' = 'four-view'): string {
+  const { kind, name, description, details, visual_style: style } = version
+  const fourViews = kind === 'character' && characterLayout === 'four-view'
+  const framing = fourViews ? '16:9 横向全身四视图，沿水平方向等宽四栏，共用一条地面基线和同一视平线。四栏等比例，主体头顶、身体末端、脚底或接地面完整可见。各栏之间留白，无框线。'
+    : kind === 'location' ? '16:9 横向画面，交代空间和行动区域。'
+    : '1:1 方形画面，主体有安全边距，关键结构不被边缘或背景遮挡。'
+  return [
+    '为影片制作一张可反复引用的资产定版图。下列档案定义这一项资产，以后不同景别、不同光照和不同镜头中的同一对象都要能从这张图辨认出来。',
+    `资产类型：${assetTypeLabels[kind]}\n资产名称：${name.trim()}\n资产设定：${description.trim()}`,
+    ...assetProfileLines(details),
+    `项目统一视觉风格：${style?.trim() || '按资产本身的设定选择与题材相容的表现方式。'}`,
+    `构图要求：${framing}`,
+    fourViews ? '角色定妆设定图。同一个角色和同一套服装，从左至右依次为正面、四分之三、正侧面、背面。第一栏正对观察者；第二栏朝画面右方转约四十五度，同时可见正面和侧面；第三栏继续转到九十度，只见侧面轮廓；第四栏背向观察者，清楚呈现后侧结构。整个身体一起转动，保持相同自然静姿、比例、姿势高度和中性打光，同侧标记在转身后应自然遮挡或显露，禁止镜像复制。面部和体表结构、发型、领型、衣料颜色分区、扣合、配饰和磨损必须一一对应。立领、翻领等明确指定的剪裁特征照实绘制。真人、动物、机械及其他非人角色均按原有身体结构与转向绘制四面，不添加人形手脚或衣饰。'
+      : designDirection[kind],
+    fourViews && '先辨明人物是谁。将原始创意及正式剧本中指向同一主体的姓名、代称、身份与已写明的外观对应起来；职业或衣着不能代替这些证据。四栏旋转角度从左到右为 0°、45°、90°、180°。对人脸，45°能看见远侧眼及部分远侧面颊；90°呈单侧鼻唇轮廓，远侧眼被遮挡。非人角色用自身前部和侧部结构同样区分两个朝向。不要把角度或文字标在图上。',
+    '设定优先级：先保留档案明确给出的身份、形态、年代、尺寸关系、材质和标记，再用指定媒介表现这些特征。风格决定如何画，不替换资产内容。文中为交代剧情而提及的其他角色、场所、前后动作，不自动成为画中第二主体。未写明的细节只补足画面成立所需的部分，无依据不增添抢眼的标志、配件或类型片符号。',
+    fourViews ? '只交付一张四视图定版图。单一简洁背景，每栏只出现该角色一次，共四个角度；不添加第五张脸部特写、不展示更衣或连续动作。无标题、视角标注、字母编号、尺寸线、签名和水印。若档案明确写出服装或角色身上的字样、数字或图案，只在对应位置按原文呈现。'
+      : '交付一张清晰的满幅图像，同一物件或角色只按设定数量出现。用可读的轮廓、色块、接触关系和材质呈现事实，不用标注解释。若设定明确规定物体本身的字样、数字或图案，只在对应位置按原文呈现；不附标题、字幕、尺寸线、色卡、说明框、签名或水印。避免多视图拼版、前后状态对照、分步演示或故事分格。',
+  ].filter(Boolean).join('\n\n')
 }
 
 const legacyAssetInstructions: Record<AssetType, string> = {
@@ -155,16 +168,21 @@ type AssetImagePlan = { quote: AssetImageQuote; snapshot: AssetImageSnapshot }
 
 export function matchesPendingAssetImagePlan(scope: Scope, version: QuoteContext, plan: AssetImagePlan, hash: string): boolean {
   if (hash === plan.quote.planHash) return true
-  // Jobs created before 0.5.0 store this exact prompt. Only its template may differ.
+  // Older character jobs were approved at 1:1. Validate the exact original prompt, aspect, model and units.
+  const priorAspect = version.kind === 'location' ? '16:9' : '1:1'
+  const matchesPriorPrompt = (prompt: string) => hash === hashAssetImagePlan(scope.projectId, scope.assetId, plan.quote.versionId,
+    { ...plan.snapshot, aspect: priorAspect, prompt }, plan.quote.estimatedUnits)
+  if (version.kind === 'character' && matchesPriorPrompt(buildAssetImagePrompt(version, 'single-view'))) return true
+  if (matchesPriorPrompt(priorAssetImagePrompt(version))) return true
+  // Jobs created before 0.5.0 store this exact prompt.
   const prompt = [
     `生成一张独立的影视制作参考图。无水印、无文字。 ${legacyAssetInstructions[version.kind]}`,
     `名称：${version.name}`,
     `资产描述：${version.description.trim()}`,
-    ...assetProfileLines(version),
+    ...assetProfileLines(version.details),
     version.visual_style && `视觉风格：${version.visual_style}`,
   ].filter(Boolean).join('\n')
-  return hash === hashAssetImagePlan(scope.projectId, scope.assetId, plan.quote.versionId,
-    { ...plan.snapshot, prompt }, plan.quote.estimatedUnits)
+  return matchesPriorPrompt(prompt)
 }
 
 export function hashAssetImagePlan(
@@ -218,7 +236,7 @@ export async function assetVersion(client: PoolClient, scope: Scope, versionId: 
 
 export function makeQuote(scope: Scope, versionId: string, version: QuoteContext): AssetImagePlan | null {
   if (version.archived_at || version.reference_count >= MAX_ASSET_REFERENCES || !version.description.trim()) return null
-  const aspect = version.kind === 'location' ? '16:9' : '1:1'
+  const aspect = version.kind === 'location' || version.kind === 'character' ? '16:9' : '1:1'
   const config = imageModelConfig
   if (!config) return null
   const model = imageModelOptions({ aspect, references: [] })

@@ -205,5 +205,27 @@ export async function migrate() {
     await applyMigration(client, '043-short-film-additional-assets', async () => {
       await client.query(await readFile(new URL('./model/short-film-additional-assets.sql', import.meta.url), 'utf8'))
     })
+    await applyMigration(client, '044-short-film-creative-intent', async () => {
+      await client.query('ALTER TABLE manju_domain.short_film_briefs ADD COLUMN creative_intent jsonb')
+    })
+    await applyMigration(client, '045-agnes-hosted-keyframes', async () => {
+      await client.query(`
+        ALTER TABLE public.project_media ADD COLUMN agnes_image_url text, ADD COLUMN agnes_image_base_url text,
+        ADD CHECK ((agnes_image_url IS NULL) = (agnes_image_base_url IS NULL))
+      `)
+    })
+    await applyMigration(client, '046-short-film-asset-intents', async () => {
+      await client.query(`
+        CREATE TABLE manju_domain.short_film_asset_intents (
+          project_id uuid NOT NULL REFERENCES manju_domain.short_film_briefs(project_id) ON DELETE CASCADE,
+          episode_id uuid NOT NULL CHECK (episode_id = project_id), script_version_id uuid NOT NULL,
+          intent jsonb, lease_id uuid, lease_until timestamptz,
+          PRIMARY KEY (project_id, episode_id, script_version_id),
+          FOREIGN KEY (project_id, episode_id, script_version_id) REFERENCES manju_domain.script_versions,
+          CHECK ((intent IS NULL AND lease_id IS NOT NULL AND lease_until IS NOT NULL) OR
+                 (intent IS NOT NULL AND lease_id IS NULL AND lease_until IS NULL))
+        )
+      `)
+    })
   })
 }

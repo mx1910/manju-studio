@@ -142,8 +142,10 @@ export async function encodeFinalVideo({ aspect, clips, signal }: {
       }
       totalBytes += (await stat(join(directory, output))).size
       if (totalBytes > maxFinalVideoBytes) throw new FinalVideoEncodingError('size_limit')
-      // Container audio padding can make the auto-detected segment length longer than the video.
-      timeline.push(`file ${output}\nduration ${(result.frames / framesPerSecond).toFixed(6)}\n`)
+      // The concat demuxer uses duration to position the next clip but still reads
+      // padded audio from this file unless we also specify its actual out point.
+      const duration = (result.frames / framesPerSecond).toFixed(6)
+      timeline.push(`file ${output}\noutpoint ${duration}\nduration ${duration}\n`)
     }
 
     await writeFile(join(directory, 'timeline.txt'), timeline.join(''),
@@ -152,7 +154,8 @@ export async function encodeFinalVideo({ aspect, clips, signal }: {
     const result = await runFfmpeg([
       '-f', 'concat', '-safe', '1', '-protocol_whitelist', 'file', '-i', 'timeline.txt',
       '-map', '0:v:0', '-map', '0:a:0', '-map_metadata', '-1', '-map_chapters', '-1',
-      '-c', 'copy', '-movflags', '+faststart', '-fs', String(maxFinalVideoBytes + 1024 * 1024), '-f', 'mp4', output,
+      '-c', 'copy', '-t', (totalFrames / framesPerSecond).toFixed(6), '-movflags', '+faststart',
+      '-fs', String(maxFinalVideoBytes + 1024 * 1024), '-f', 'mp4', output,
     ], directory, combined)
     if (result.code !== 0 || result.frames !== totalFrames) throw new FinalVideoEncodingError('encoding_failed')
     const path = join(directory, output)

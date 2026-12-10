@@ -53,6 +53,19 @@ function save(confirm: boolean) {
 
 <template>
   <form v-if="brief" class="brief-form" @submit.prevent="save(true)">
+    <section v-if="brief.creativeIntent && form.synopsis.trim() === brief.synopsis && form.title.trim() === project.title" class="intent">
+      <h3>对创作意图的理解</h3>
+      <p>{{ brief.creativeIntent.goal }}</p>
+      <dl>
+        <dt>实际动作</dt><dd>{{ brief.creativeIntent.intendedAction }}</dd>
+        <dt>开始时</dt><dd>{{ brief.creativeIntent.openingState }}</dd>
+        <dt>结束时</dt><dd>{{ brief.creativeIntent.closingState }}</dd>
+        <template v-if="brief.creativeIntent.sceneFixtures.length">
+          <dt>场景内已有</dt><dd>{{ brief.creativeIntent.sceneFixtures.join('、') }}</dd>
+        </template>
+        <dt>独立道具</dt><dd>{{ brief.creativeIntent.props.join('、') || '本次意图没有指定' }}</dd>
+      </dl>
+    </section>
     <label>短片标题<input v-model="form.title" required maxlength="120" :disabled="busy"></label>
     <label>故事梗概<textarea v-model="form.synopsis" required rows="4" :maxlength="shortFilmSynopsisLimit" :disabled="busy" /></label>
     <div class="brief-format">
@@ -99,6 +112,11 @@ function save(confirm: boolean) {
 
 <style scoped>
 .brief-form { display: grid; gap: 15px; }
+.intent { border-inline-start: 3px solid var(--line); padding-inline-start: 14px; }
+.intent h3, .intent p { margin: 0 0 6px; }
+.intent dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 4px 14px; margin: 0; }
+.intent dt { color: var(--muted); }
+.intent dd { margin: 0; overflow-wrap: anywhere; }
 .brief-format { display: grid; grid-template-columns: minmax(100px,.7fr) minmax(110px,.8fr) minmax(0,1.3fr) minmax(130px,1fr); gap: 12px; }
 .brief-hint { margin: 0; font-size: .875rem; }
 .brief-reference { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }

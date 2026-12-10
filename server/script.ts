@@ -20,13 +20,14 @@ const screenplayHeading = /^\d{1,3}[-–－]\d{1,3}\s+.+(?:\s[内外日夜]|[·�
 const genericHeading = /^(?:场景|场次)\s*[：:]\s*\S/u
 const locationMetadata = /^[ \t]*(?:场景地点|拍摄地点|地点|Location)[ \t]*[：:][ \t]*(.+)$/imu
 const characterMetadata = /^[ \t]*(?:出场人物|出场角色|人物|角色|Characters|Cast)[ \t]*[：:][ \t]*(.+)$/gimu
+const propLabel = /^(?:关键道具|道具|props?)$/iu
 const metadataLabels = /^(?:地点|场景地点|拍摄地点|场景|场次|时间|人物|角色|出场人物|出场角色|镜头|动作|提示|开场|结局|创意|原文|旁白|画外音|音效|字幕|说明|备注|location|characters|cast|time|voiceover|sfx)$/iu
 const segmentLabel = /^([\p{L}\p{N}·・_][\p{L}\p{N}·・_.'’ \-]{0,23})[ \t]*(?:[（(]([^）)\r\n]*)[）)][ \t]*)?[：:]/u
 const narrationLabels = /^(?:旁白|画外音|解说|叙述|narrator|narration|voice[ -]?over|v\.?[ \t]*o\.?)$/iu
 const actionLabels = /^(?:动作|行动|场景动作|场景描述|画面|舞台指示|action|description|stage directions?)$/iu
 const productionCue = /^(?:环境声|环境音|屏幕文字|画面文字|门牌文字)$/u
 const timecode = /^[0-9０-９]{1,2}[:：][0-5０-５][0-9０-９](?:[:：][0-5０-５][0-9０-９])?(?:[.,][0-9０-９]{1,3})?(?=\s|$)\s*/u
-const cameraCue = /^(?:镜头(?:特写|切换|切至|转向|拉远|拉近|推进|平移|跟拍|定格|摇移|俯拍|仰拍|闪回)|特写|大特写|近景|中景|远景|全景|空镜|切至|画面切换)$/u
+const cameraCue = /^(?:室内|室外|内景|外景)?(?:摄影机|摄像机|镜头(?:特写|切换|切至|转向|拉远|拉近|推进|平移|跟拍|定格|摇移|俯拍|仰拍|闪回)|(?:固定|运动|跟拍|主观|俯拍|仰拍)镜头|特写|大特写|近景|中景|远景|全景|空镜|切至|画面切换)$/u
 const writingCue = /^(?<author>[\p{Script=Han}]{2,4}?)(?:在[^\s：:]{1,12})?(?:写下|写道|留言道)$/u
 const nonPersonSubject = /^(?:她|他|他们|她们|有人|上面|纸上|书上|日记|信上|纸条|镜头|画面)$/u
 
@@ -50,7 +51,7 @@ export function scriptActionCue(line: string, label = segmentLabel.exec(line)) {
 }
 
 export function mayBeLegacyCharacterCue(name: string) {
-  return productionCue.test(name) || /^[0-9０-９]{1,2}$/u.test(name) || characterFromCue(name) !== name
+  return propLabel.test(name) || productionCue.test(name) || /^[0-9０-９]{1,2}$/u.test(name) || characterFromCue(name) !== name
 }
 
 // Old versions stored inferred speakers. Check the original scene so declared or speaking names survive.
@@ -67,6 +68,18 @@ export function explicitCharacters(text: string): Set<string> {
     }
   }
   return names
+}
+
+export function explicitScriptProps(text: string): string[] {
+  const names = new Set<string>()
+  for (const row of text.matchAll(/^[ \t]*(?:关键道具|道具|props?)[ \t]*[：:][ \t]*([^\r\n]+)$/gimu)) {
+    const labels = row[1].replace(/[（(][^()（）]*[）)]/gu, '')
+    for (const item of labels.split(/[、，,；;]/u)) {
+      const name = item.trim().replace(/[。.]$/u, '')
+      if (name) names.add(name)
+    }
+  }
+  return [...names]
 }
 const additionalMetadataLabels = /^(?:剧名|片名|标题|作者|天气|title|author|weather|notes?)$/iu
 export const inlineShotHeader = /^镜头[ \t]*([0-9]{1,3})[ \t]*[（(][ \t]*([0-9]{1,3})[ \t]*秒[ \t]*[）)][ \t]*[：:][ \t]*/u
@@ -135,7 +148,7 @@ export function classifyScriptLine(line: string): Pick<ScriptSegment, 'kind' | '
   const name = label[1].trim()
   if (narrationLabels.test(name)) return { kind: 'narration' }
   if (scriptActionCue(content, label) || writingCue.test(name)) return { kind: 'action' }
-  if (metadataLabels.test(name) || additionalMetadataLabels.test(name)) return null
+  if (propLabel.test(name) || metadataLabels.test(name) || additionalMetadataLabels.test(name)) return null
   if (label[2]?.split(/[、，,；;]/u).some((qualifier) => narrationLabels.test(qualifier.trim()))) {
     return { kind: 'narration', speaker: name }
   }

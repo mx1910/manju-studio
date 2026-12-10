@@ -7,6 +7,7 @@ import FilmShotMedia from './FilmShotMedia.vue'
 const props = defineProps<{
   project: Project
   busy: boolean
+  textModel?: string
   stage: 'storyboard' | 'keyframes' | 'videos'
   production?: CanvasProductionItem[]
 }>()
@@ -134,7 +135,7 @@ function mediaUrl(id: string, kind: 'image' | 'video') {
         </details>
       </article>
       <FilmShotMedia v-else :key="`${selected.shot.id}/${mediaKind}`" :project="project" :shot="selected.shot"
-        :kind="mediaKind" :busy="busy" :keyframe="selected.keyframe" :official="selected.output"
+        :kind="mediaKind" :busy="busy" :keyframe="selected.keyframe" :official="selected.output" :text-model="textModel"
         @project-change="emit('projectChange', $event)" @production-change="emit('productionChange')"
         @busy-change="changeBusy" />
     </template>
